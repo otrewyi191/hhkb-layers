@@ -1,0 +1,409 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace HHKB
+{
+    internal sealed class MainForm : Form
+    {
+        readonly string config;
+        readonly Profile profile;
+        Layer selected;
+        WindowsInput input;
+        readonly Label heading, status, tip, total, help;
+        readonly CheckBox scope;
+        readonly UiButton power, save, add, rename, remove, newMap, test, cycle;
+        readonly Panel sidebar, maps;
+        readonly ComboBox trigger, mode;
+        readonly KeyboardView board;
+        readonly LayerIndicator indicator = new LayerIndicator();
+        readonly NotifyIcon tray;
+        readonly Icon pausedIcon, readyIcon, activeIcon;
+        readonly ContextMenuStrip menu;
+        readonly ToolStripItem trayPower;
+        readonly System.Windows.Forms.Timer refresh;
+        bool syncing, dirty;
+        Layout current;
+        bool Running { get { return input != null; } }
+
+        internal MainForm(Profile p, string file, bool preview = false)
+        {
+            config = file;
+            profile = p;
+            selected = profile.Layers[0];
+            Text = "HHKB Layers 1.2";
+            AutoScaleMode = AutoScaleMode.None;
+            Font = Ui.Font();
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Ui.White;
+            ClientSize = Ui.Box(0,0,920,632).Size;
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            DoubleBuffered = true;
+
+            pausedIcon = MakeIcon(0);
+            readyIcon = MakeIcon(1);
+            activeIcon = MakeIcon(2);
+            Icon = readyIcon;
+            var mark = Ui.Panel(this,Ui.White,24,17,38,38);
+            mark.Paint += (s,e) => Ui.Mark(e.Graphics,mark.Width,true);
+            Ui.Label(this,"HHKB Layers",73,11,230,48,23,true);
+            status = Ui.Label(this,"",311,17,342,36,14,true,Ui.Muted);
+            status.TextAlign = ContentAlignment.MiddleRight;
+            save = Ui.Button(this,"保存配置",674,17,100,37,() => SaveChanges(),false,true);
+            power = Ui.Button(this,"启用映射",786,17,110,37,Toggle,true);
+            Ui.Panel(this, Ui.Line,0,71,920,1);
+            var bar = Ui.Panel(this,Ui.Pale,0,72,196,560);
+            Ui.Panel(this,Ui.Line,196,72,1,560);
+            Ui.Label(bar,"按键层",18,16,83,34,15,true);
+            add = Ui.Button(bar,"＋ 新建",100,15,80,34,AddLayer);
+            sidebar = Ui.Panel(bar,Ui.Pale,12,60,183,244);
+            sidebar.AutoScroll = true;
+            cycle = Ui.Button(bar,"循环设置",18,315,158,35,EditCycle,true);
+            test = Ui.Button(bar,"试按键盘",18,360,158,35,Tryout,false,true);
+            Ui.Panel(bar,Ui.Line,20,407,156,1);
+            help = Ui.Label(bar,"",18,417,164,60,13,false,Ui.Muted);
+            help.TextAlign = ContentAlignment.TopLeft;
+            Ui.Label(bar,"Esc  退出当前层",18,480,168,23,13,true,Ui.Green);
+            Ui.Button(bar,"最小化到托盘",18,511,158,34,ToTray,false,true);
+
+            heading = Ui.Label(this,"",219,84,362,40,21,true);
+            scope = SwitchPicker.Check(this,"仅限 Workflowy",574,90,151,false);
+            scope.CheckedChanged += delegate {
+                if (!syncing) { selected.WorkflowyOnly = scope.Checked; Changed(); }
+            };
+            rename = Ui.Button(this,"重命名",731,87,90,32,Rename);
+            remove = Ui.Button(this,"删除",830,87,64,32,DeleteLayer);
+            remove.ForeColor = Ui.Red;
+            Ui.Label(this,"直达键",219,132,70,30);
+            trigger = SwitchPicker.Create(this,293,133,225,"直达键",selected.Trigger);
+            Ui.Label(this,"激活方式",555,132,86,30);
+            mode = Ui.Choice(this,new[] { "按住进入，松开退出", "单按切换，再按退出" },643,133,251,"激活方式");
+            trigger.SelectedIndexChanged += delegate { ChangeTrigger(); };
+            mode.SelectedIndexChanged += delegate {
+                if (!syncing) { selected.Toggle = mode.SelectedIndex == 1; Changed(); }
+            };
+            tip = Ui.Label(this,"",219,170,675,30,13,false,Ui.Muted);
+            board = new KeyboardView { Bounds = Ui.Box(219,207,676,184), Pick = Edit, Hint = Hint };
+            Controls.Add(board);
+            total = Ui.Label(this,"",219,402,230,31,15,true);
+            Ui.Label(this,"点击键帽或下方映射进行编辑",458,403,325,30,13,false,Ui.Muted).TextAlign = ContentAlignment.MiddleRight;
+            newMap = Ui.Button(this,"＋ 添加映射",790,401,107,33, () => Edit(null));
+            Ui.Panel(this,Ui.Line,220,440,675,1);
+            maps = Ui.Panel(this,Ui.White,219,450,680,165);
+            maps.AutoScroll = true;
+            menu = new ContextMenuStrip();
+            menu.Items.Add("打开设置",null,(s,e) => Restore());
+            trayPower = menu.Items.Add("启用映射",null,(s,e) => Toggle());
+            menu.Items.Add("退出",null,(s,e) => Close());
+            tray = new NotifyIcon { Icon = pausedIcon, ContextMenuStrip = menu };
+            tray.DoubleClick += delegate { Restore(); };
+            refresh = new System.Windows.Forms.Timer { Interval = 110 };
+            refresh.Tick += delegate { CheckState(); };
+            Bind();
+            if (!preview)
+            {
+                tray.Visible = true;
+                refresh.Start();
+                Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
+                Microsoft.Win32.SystemEvents.PowerModeChanged += OnPower;
+                FormClosed += delegate {
+                    Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
+                    Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
+                };
+            }
+        }
+
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr icon);
+        static Icon MakeIcon(int state)
+        {
+            using (var bmp = new Bitmap(48,48))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    Ui.Mark(g,48,state > 0);
+                    if (state == 2) g.FillEllipse(Brushes.Orange,28,0,20,20);
+                }
+                IntPtr handle = bmp.GetHicon();
+                try { return (Icon)Icon.FromHandle(handle).Clone(); }
+                finally { DestroyIcon(handle); }
+            }
+        }
+        static void ClearPanel(Panel panel)
+        {
+            while (panel.Controls.Count != 0) panel.Controls[0].Dispose();
+        }
+        void Bind()
+        {
+            syncing = true;
+            heading.Text = selected.Name;
+            scope.Visible = selected.Workflowy;
+            scope.Checked = selected.WorkflowyOnly;
+            trigger.SelectedIndex = Array.IndexOf(SwitchPicker.Keys,selected.Trigger);
+            mode.SelectedIndex = selected.Trigger == "" ? -1 : selected.Toggle ? 1 : 0;
+            board.Layer = selected;
+            board.Invalidate();
+            total.Text = "按键映射  ·  " + selected.Maps.Count;
+            sidebar.SuspendLayout();
+            int scroll = -sidebar.AutoScrollPosition.Y;
+            sidebar.AutoScrollPosition = Point.Empty;
+            ClearPanel(sidebar);
+            UiButton chosen = null;
+            for (int i = 0; i < profile.Layers.Count; i++)
+            {
+                Layer l = profile.Layers[i];
+                var btn = Ui.Button(sidebar,l.Name,0,62*i,162,57,() => { selected = l; Bind(); });
+                string hotkey = l.Trigger == "" ? "" : Key.Titles[l.Trigger] + (l.Toggle ? "  ·  切换" : "  ·  按住");
+                if (l.Trigger == "Mouse4" || l.Trigger == "Mouse5")
+                    hotkey = (l.Trigger == "Mouse4" ? "侧键 1" : "侧键 2") + (l.Toggle ? "  ·  切换" : "  ·  按住");
+                btn.Subtitle = l.Maps.Count == 0 ? "空层，暂时跳过" :
+                    profile.InCycle(l) ? "循环 " + (profile.Playable.ToList().IndexOf(l)+1) +
+                        (l.Trigger == "" ? "" : "  ·  " + Key.Titles[l.Trigger]) :
+                    hotkey.Length > 0 ? hotkey : "未启用";
+                btn.Selected = selected == l;
+                if (btn.Selected) chosen = btn;
+            }
+            sidebar.ResumeLayout(true);
+            sidebar.AutoScrollPosition = new Point(0,scroll);
+            if (chosen != null) sidebar.ScrollControlIntoView(chosen);
+            maps.SuspendLayout();
+            maps.AutoScrollPosition = Point.Empty;
+            ClearPanel(maps);
+            for (int i = 0; i < selected.Maps.Count; i++)
+            {
+                Binding b = selected.Maps[i];
+                var btn = Ui.Button(maps, Key.Titles[b.Key] + "  " + Key.Display(b.To),
+                    i%2*337, i/2*33,320,30,() => Edit(b.Key));
+                btn.Map = b;
+                btn.Workflowy = selected.Workflowy;
+            }
+            if (selected.Maps.Count == 0) Ui.Label(maps,"点击上方的白色键帽，设置第一条映射。",2,8,500,32,14,false,Ui.Muted);
+            maps.ResumeLayout(true);
+            syncing = false;
+            UpdateStatus();
+        }
+
+        void Changed()
+        {
+            dirty = true;
+            Bind();
+        }
+        void ChangeTrigger()
+        {
+            if (syncing || trigger.SelectedIndex < 0) return;
+            string before = selected.Trigger;
+            selected.Trigger = SwitchPicker.Keys[trigger.SelectedIndex];
+            try { profile.Validate(); }
+            catch (Exception e)
+            {
+                selected.Trigger = before;
+                Bind();
+                MessageBox.Show(this,e.Message,"请更换触发键");
+                return;
+            }
+            Changed();
+        }
+
+        void Hint(string key)
+        {
+            Binding b = selected.Maps.FirstOrDefault(x => x.Key == key);
+            if (key == "Fn") tip.Text = "Fn 由键盘固件处理。若单按没有键码，Windows 无法将它用作触发键。";
+            else if (key == "Esc") tip.Text = "Esc 用于退出当前层。没有激活层时，Esc 保持原功能。";
+            else if (key == "Delete" && b == null) tip.Text = "若已把 Delete 拨成退格，请从「添加映射」中选择 Backspace。";
+            else if (b != null) tip.Text = Key.Titles[key] + "    →    " + Key.Display(b.To) + "     " + Key.Describe(b.To,selected.Workflowy);
+            else if (selected.Maps.Count == 0) tip.Text = "此层还没有映射，启用时会跳过。";
+            else if (selected.Workflowy && (selected.Trigger != "" || profile.InCycle(selected)))
+                tip.Text = (selected.WorkflowyOnly ? "匹配 Workflowy 进程或窗口标题。" : "此层对所有窗口生效。") +
+                    (selected.Toggle || profile.InCycle(selected) ? "输入正文前请按 Esc 退层。" : "按住直达键整理大纲，松开后恢复打字。");
+            else if (profile.InCycle(selected))
+            {
+                string a = profile.NextKey == "" ? "" : Key.Titles[profile.NextKey] + " 切到下一层";
+                string bText = profile.PreviousKey == "" ? "" : Key.Titles[profile.PreviousKey] + " 切到上一层";
+                tip.Text = String.Join("，",new[] { a,bText }.Where(s => s != "")) + "。Esc 返回普通输入。";
+            }
+            else if (selected.Trigger == "") tip.Text = "设置直达键或在「循环设置」中勾选此层。";
+            else if (Key.Codes[selected.Trigger] >= Key.PadBase) tip.Text = "读取第一个 XInput 手柄，游戏仍会收到原按键。15 秒无操作后自动退出该层。";
+            else if (Key.Codes[selected.Trigger] >= Key.Mouse1) tip.Text = "该侧键的原功能会被占用。15 秒无操作后自动退出该层。";
+            else if (selected.Toggle) tip.Text = "单按 " + Key.Titles[selected.Trigger] + " 切换层，原功能停用。15 秒无操作后自动退出。";
+            else tip.Text = "单按 " + Key.Titles[selected.Trigger] + " 松开后保留原功能。按住时，绿色按键执行映射。";
+        }
+        void AddLayer()
+        {
+            using (var dialog = new NewLayerDialog(profile,selected))
+                if (dialog.ShowDialog(this) == DialogResult.OK)
+                {
+                    selected = profile.Layers.Last();
+                    Changed();
+                }
+        }
+        void EditCycle()
+        {
+            using (var dialog = new CycleDialog(profile))
+                if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
+        }
+        void Rename()
+        {
+            string name = Dialog.EditName(this,selected.Name);
+            if (name != null && profile.Layers.Any(l => l != selected && l.Name == name))
+            {
+                MessageBox.Show(this,"这个名称已经在使用，请为按键层选择不同的名称。","重命名");
+                return;
+            }
+            if (name != null) { selected.Name = name; Changed(); }
+        }
+        void DeleteLayer()
+        {
+            if (MessageBox.Show(this,"删除「" + selected.Name + "」和它的全部映射？","删除按键层",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            profile.Layers.Remove(selected);
+            profile.Renumber();
+            selected = profile.Layers[0];
+            Changed();
+        }
+        void Edit(string key)
+        {
+            if (Running) { tip.Text = "请先暂停映射，再编辑按键。"; return; }
+            using (var dialog = new MappingDialog(profile, selected, key))
+                if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
+            Hint(null);
+        }
+        void Tryout()
+        {
+            try
+            {
+                using (var dialog = new TryoutDialog(profile)) dialog.ShowDialog(this);
+            }
+            catch (InvalidOperationException ex) { Warn("请先配置按键层", ex.Message); }
+        }
+        bool SaveChanges()
+        {
+            try
+            {
+                if (dirty || !File.Exists(config)) profile.Save(config);
+                dirty = false;
+                UpdateStatus();
+                return true;
+            }
+            catch (Exception ex) { Warn("保存失败", ex.Message); return false; }
+        }
+        void Toggle()
+        {
+            if (Running) { Pause(); return; }
+            try
+            {
+                var next = new WindowsInput(profile);
+                if (!SaveChanges()) { next.Dispose(); return; }
+                try { next.Start(); }
+                catch { next.Dispose(); throw; }
+                input = next;
+                UpdateStatus();
+            }
+            catch (Exception ex) { Warn("未启用映射", ex.Message); }
+        }
+        void Pause()
+        {
+            if (input != null) input.Dispose();
+            input = null;
+            current = null;
+            indicator.Hide();
+            UpdateStatus();
+        }
+        void Warn(string title,string message)
+        {
+            Restore();
+            MessageBox.Show(this,message,title,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+        }
+        void CheckState()
+        {
+            if (!Running) return;
+            if (input.Error != null)
+            {
+                string msg = input.Error;
+                Pause();
+                Warn("映射已暂停",msg);
+                return;
+            }
+            Layout active = input.Active;
+            if (active != current)
+            {
+                current = active;
+                if (active != null && active.Position > 0)
+                {
+                    if (profile.ShowIndicator) indicator.Display(active,profile.Playable.Count());
+                    if (selected != active.Source) { selected = active.Source; Bind(); return; }
+                }
+                else indicator.Hide();
+                UpdateStatus();
+            }
+        }
+        void UpdateStatus()
+        {
+            bool run = Running;
+            if (!run) status.Text = dirty ? "●  已暂停   ·   未保存" : "●  已暂停";
+            else status.Text = current == null ? "●  已启用" : "●  当前层   " + current.Name;
+            status.ForeColor = run ? Ui.Green : Ui.Muted;
+            power.Text = run ? "暂停映射" : "启用映射";
+            trayPower.Text = power.Text;
+            tray.Text = "HHKB Layers    " + status.Text;
+            tray.Icon = !run ? pausedIcon : current == null ? readyIcon : activeIcon;
+            save.Enabled = !run && (dirty || !File.Exists(config));
+            trigger.Enabled = cycle.Enabled = rename.Enabled = newMap.Enabled = test.Enabled = scope.Enabled = !run;
+            mode.Enabled = !run && selected.Trigger != "";
+            cycle.Text = profile.CycleEnabled ? "循环设置  ·  " + profile.Playable.Count() + " 层" : "循环设置";
+            add.Enabled = !run && profile.Layers.Count < 12;
+            remove.Enabled = !run && profile.Layers.Count > 1;
+            help.Text = run ? "暂停后可编辑映射。\n双击托盘图标打开设置。\n关闭窗口即退出。" :
+                "启用时会保存配置。\n映射对所有键盘生效。\n关闭窗口即退出。";
+            Hint(null);
+        }
+
+        void OnSession(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock) PauseAsync();
+        }
+        void OnPower(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == Microsoft.Win32.PowerModes.Suspend) PauseAsync();
+        }
+        void PauseAsync()
+        {
+            if (IsHandleCreated && !IsDisposed) BeginInvoke((Action)Pause);
+        }
+        void ToTray() { Hide(); }
+        void Restore() { Show(); WindowState = FormWindowState.Normal; Activate(); }
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (WindowState == FormWindowState.Minimized) ToTray();
+        }
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (dirty && e.CloseReason == CloseReason.UserClosing)
+            {
+                Restore();
+                var choice = MessageBox.Show(this,"退出前保存按键映射？","HHKB Layers",MessageBoxButtons.YesNoCancel);
+                if (choice == DialogResult.Cancel || (choice == DialogResult.Yes && !SaveChanges())) e.Cancel = true;
+            }
+            base.OnFormClosing(e);
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !IsDisposed)
+            {
+                if (input != null) { input.Dispose(); input = null; }
+                indicator.Dispose();
+                refresh.Dispose();
+                tray.Visible = false;
+                tray.Dispose();
+                menu.Dispose();
+                pausedIcon.Dispose(); readyIcon.Dispose(); activeIcon.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

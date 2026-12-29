@@ -1,0 +1,71 @@
+name: Windows Release
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test and package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile optimized binaries, run checks and verify ZIP
+        shell: powershell
+        run: .\build.ps1 -Release
+      - name: Upload portable Windows build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HHKB-Layers-Windows
+          path: |
+            dist/HHKB-Layers-Windows.zip
+            dist/HHKB-Layers-Windows.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+          overwrite: true
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: HHKB-Layers-Windows
+          path: dist
+      - name: Publish the tested ZIP for this commit
+        working-directory: dist
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check HHKB-Layers-Windows.zip.sha256
+          short="${GITHUB_SHA:0:12}"
+          tag="build-$short"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists."
+            exit 0
+          fi
+          latest=false
+          if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" == "$GITHUB_SHA" ]]; then
+            latest=true
+          fi
+          gh release create "$tag" HHKB-Layers-Windows.zip HHKB-Layers-Windows.zip.sha256 \
+            --target "$GITHUB_SHA" --latest="$latest" \
+            --title "HHKB Layers · Windows #$GITHUB_RUN_NUMBER ($short)" \
+            --notes "下载 HHKB-Layers-Windows.zip 并完整解压，运行 HHKBLayers.exe。更新前请备份自定义 layers.xml。由提交 $GITHUB_SHA 自动构建并通过离线测试。"

@@ -1,0 +1,411 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace HHKB
+{
+    internal static class Checks
+    {
+        static int count;
+        [DllImport("user32.dll")]
+        static extern bool PostMessage(IntPtr handle, int message, IntPtr code, IntPtr flags);
+        static void WindowKey(Form target, int key, bool up = false)
+        {
+            // Post messages to the invisible, local preview window only.
+            if (!PostMessage(target.Handle, up ? 0x101 : 0x100, new IntPtr(key), new IntPtr(1)))
+                throw new InvalidOperationException("Cannot reach preview window");
+            Application.DoEvents();
+        }
+        static void Check(bool ok, string reason)
+        {
+            if (!ok) throw new Exception("Failed: " + reason);
+            count++;
+        }
+        static void Invalid(Action action, string reason)
+        {
+            bool failed = false;
+            try { action(); }
+            catch (InvalidDataException) { failed = true; }
+            Check(failed,reason);
+        }
+        static void IconFile()
+        {
+            using (var bmp = new Bitmap(128,128))
+            using (var bytes = new MemoryStream())
+            using (var writer = new BinaryWriter(File.Create("obj/App.ico")))
+            {
+                using (var g = Graphics.FromImage(bmp)) Ui.Mark(g,128,true);
+                bmp.Save(bytes,ImageFormat.Png);
+                writer.Write(new byte[] {0,0,1,0,1,0,128,128,0,0,1,0,32,0});
+                writer.Write((int)bytes.Length);
+                writer.Write(22);
+                writer.Write(bytes.ToArray());
+            }
+        }
+        static void Preview(Form f, string name)
+        {
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-30000,-30000);
+            f.Opacity = 0;
+            f.ShowInTaskbar = false;
+            f.Show();
+            f.PerformLayout();
+            using (var bitmap = new Bitmap(f.Width,f.Height))
+            {
+                f.DrawToBitmap(bitmap, new Rectangle(Point.Empty,bitmap.Size));
+                using (var cropped = bitmap.Clone(new Rectangle(f.PointToScreen(Point.Empty).X-f.Left,
+                    f.PointToScreen(Point.Empty).Y-f.Top, f.ClientSize.Width,f.ClientSize.Height),bitmap.PixelFormat))
+                    cropped.Save("obj/" + name + ".png",ImageFormat.Png);
+            }
+            f.Hide();
+        }
+        static void Press(Engine engine, int code)
+        {
+            if (!engine.Down(code,false,false,5) || !engine.Up(code)) throw new Exception("Lost key " + code);
+        }
+        static void CycleChecks()
+        {
+            var p = Profile.Defaults();
+            p.Layers[0].Trigger = "";
+            p.Layers.Add(Profile.WindowsLayer());
+            for (int i=0;i<3;i++) p.Layers[i].CycleOrder = i+1;
+            p.NextKey = "Mouse5";
+            p.Save("obj/Mouse5.xml");
+            p = Profile.Read("obj/Mouse5.xml");
+            Check(p.Playable.Count()==3 && p.NextKey=="Mouse5" && p.IncludeBase && p.ShowIndicator, "cycle XML");
+            using (var main = new MainForm(p,"obj/preview.xml",true)) Preview(main,"cycle-main");
+            using (var settings = new CycleDialog(p)) Preview(settings,"cycle");
+            using (var creation = new NewLayerDialog(p,p.Layers[0])) Preview(creation,"new");
+            using (var dlg = new TryoutDialog(p))
+            {
+                dlg.StartPosition = FormStartPosition.Manual;
+                dlg.Location = new Point(-30000,-30000);
+                dlg.Opacity = 0;
+                dlg.Show();
+                var step = dlg.Controls.OfType<UiButton>().Single(b => b.Text.StartsWith("下一层"));
+                foreach (string chord in new[] { "Win+Ctrl+Left","Home","Win+Left","A" })
+                {
+                    step.PerformClick();
+                    WindowKey(dlg,'A');
+                    Check(dlg.PreviewText == Key.Display(chord),"cycle simulator "+chord);
+                    WindowKey(dlg,'A',true);
+                }
+                step.PerformClick();
+                step.PerformClick();
+                WindowKey(dlg,'D');
+                Preview(dlg,"cycle-test");
+            }
+            var edited = p.Copy();
+            using (var settings = new CycleDialog(edited))
+            {
+                settings.StartPosition = FormStartPosition.Manual;
+                settings.Location = new Point(-30000,-30000);
+                settings.Opacity = 0; settings.Show();
+                var list = settings.Controls.OfType<CheckedListBox>().Single();
+                list.SetItemChecked(2,false);
+                settings.Controls.OfType<UiButton>().Single(b=>b.Text.Contains("下移")).PerformClick();
+                settings.Controls.OfType<ComboBox>().Single(b=>b.AccessibleName=="上一层").SelectedIndex =
+                    Array.IndexOf(SwitchPicker.Keys,"Mouse4");
+                settings.AcceptButton.PerformClick();
+                Check(edited.Playable.SequenceEqual(new[] {edited.Layers[1],edited.Layers[0]}) &&
+                    edited.PreviousKey=="Mouse4","settings reorder and uncheck");
+            }
+            using (var creation = new NewLayerDialog(edited,edited.Layers[0]))
+            {
+                creation.StartPosition = FormStartPosition.Manual;
+                creation.Location = new Point(-30000,-30000);
+                creation.Opacity = 0; creation.Show();
+                creation.Controls.OfType<ComboBox>().Single(b=>b.AccessibleName=="初始映射").SelectedIndex = 2;
+                creation.Controls.OfType<ComboBox>().Single(b=>b.AccessibleName=="直达键").SelectedIndex =
+                    Array.IndexOf(SwitchPicker.Keys,"F14");
+                creation.AcceptButton.PerformClick();
+                Check(edited.Playable.Last().Name=="浏览器" && edited.Layers.Last().Trigger=="F14" &&
+                      edited.Layers.Last().Maps.Count==6,"new layer with template and shortcut");
+            }
+            var sent = new List<Stroke>();
+            int next = Key.Mouse2, prev = Key.Mouse1;
+            var e = new Engine(p,sent.Add);
+            Check(e.Interested(next) && !e.Interested(prev),"only selected mouse button");
+            Check(!e.Down(next,true,false,0) && !e.Up(next),"modified switch passes through");
+            e.Down(next,false,false,1);
+            e.Down(next,false,true,2);
+            Check(e.Current.Position==1 && e.Up(next) && sent.Count==0,"no autorepeat on cycle");
+            Press(e,'A');
+            Press(e,next); Press(e,'A');
+            Press(e,next); Press(e,'A');
+            Check(sent.Select(s=>s.Chord).SequenceEqual(new[] {"Win+Ctrl+Left","Home","Win+Left"}),"one key three layers");
+            Press(e,next);
+            Check(e.Current==null && !e.Down('A',false,false,4) && !e.Up('A'),"normal in cycle");
+            Press(e,next);
+            e.Expire(15005);
+            Check(e.Current==null,"default idle timeout");
+            p.PreviousKey = "Mouse4";
+            e = new Engine(p,sent.Add);
+            Press(e,prev); Check(e.Current.Position==3,"backwards from base");
+            Press(e,prev); Check(e.Current.Position==2,"backwards");
+            Press(e,prev); Press(e,prev); Check(e.Current==null,"back to base");
+            p.IncludeBase = false; p.CycleSeconds = 0;
+            e = new Engine(p,sent.Add);
+            Press(e,prev); Press(e,next); e.Expire(65536);
+            Check(e.Current.Position==1,"wrap forward and no timeout");
+            Press(e,prev); Check(e.Current.Position==3,"wrap backward");
+            Press(e,27); Check(e.Current==null,"escape cycle");
+            e = new Engine(edited,sent.Add);
+            Press(e,next);
+            Check(e.Current.Name=="文本编辑","use custom order");
+            Press(e,prev);
+            Check(e.Current==null,"custom order includes base");
+            p.Layers[0].Trigger = "Tab";
+            p.Layers[1].Trigger = "F14";
+            p.Layers[1].Toggle = true;
+            p.Layers.Add(new Layer { Name = "空层", CycleOrder=4 });
+            e = new Engine(p,sent.Add);
+            e.Down(9,false,false,0);
+            Press(e,next); e.Up(9);
+            Check(e.Current.Position==2,"cycle from held direct, release old key");
+            Press(e,Key.Codes["F14"]); Check(e.Current==null,"toggle exits same layer");
+            Press(e,Key.Codes["F14"]); Press(e,next); Check(e.Current.Position==3,"step from direct");
+            Press(e,next); Check(e.Current.Position==1,"skip empty layer");
+            e.Down('J',false,false,0); int before = sent.Count;
+            Press(e,next); e.Down('J',false,true,1);
+            Check(e.Up('J') && sent.Count==before,"held key silenced across cycle");
+            p.NextKey = "PadRB"; p.PreviousKey = "F13";
+            p.CycleSeconds = 30;
+            e = new Engine(p,sent.Add);
+            Press(e,Key.Codes["PadRB"]); e.PadLost();
+            Check(e.Current==null,"cycling pad lost");
+            Press(e,Key.Codes["F13"]); e.PadLost(); e.Expire(30004);
+            Check(e.Current.Position==3,"keyboard cycle unaffected by pad");
+            e.Expire(30005); Check(e.Current==null,"30 second timeout");
+            p.PreviousKey = ""; p.NextKey = "A";
+            Invalid(p.Validate,"cycle conflicts with map");
+            p.NextKey = "F14"; Invalid(p.Validate,"direct conflict");
+            p.NextKey = p.PreviousKey = "Mouse5"; Invalid(p.Validate,"duplicate cycle keys");
+            p.NextKey = ""; e = new Engine(p,sent.Add);
+            Press(e,next); Check(e.Current.Position==3,"backward only");
+            p.Layers.RemoveAt(1); p.Renumber();
+            Check(p.Layers[1].CycleOrder==2,"renumber after deletion");
+            string legacy = "<HHKBLayers><Layer Name='old' Trigger='Mouse5' Toggle='true'><Map Key='A' To='Home'/></Layer></HHKBLayers>";
+            File.WriteAllText("obj/legacy.xml",legacy);
+            var v1 = Profile.Read("obj/legacy.xml");
+            e = new Engine(v1,sent.Add); Press(e,next);
+            Check(!v1.CycleEnabled && e.Current.Name=="old" && e.Current.Toggle,"legacy compatibility");
+        }
+        static void WorkflowyChecks()
+        {
+            var p = Profile.Read("obj/Mouse5.xml");
+            Layer wf = Profile.WorkflowyLayer();
+            wf.Trigger = "Mouse4";
+            p.Layers.Insert(0,wf);
+            p.Save("obj/Workflowy.xml");
+            p = Profile.Read("obj/Workflowy.xml");
+            wf = p.Layers[0];
+            Check(wf.Workflowy && wf.WorkflowyOnly && !wf.Toggle && !p.InCycle(wf) &&
+                p.Playable.Count()==3 && p.NextKey=="Mouse5","Workflowy XML and existing cycle");
+            Check(Native.MatchesWorkflowy("WorkFlowy.exe","Project A"),"desktop process");
+            Check(Native.MatchesWorkflowy("chrome.exe","Project A - WorkFlowy - Google Chrome"),"web title");
+            Check(!Native.MatchesWorkflowy("msedge.exe","Notes on Workflowy - Microsoft Edge"),"unrelated title");
+            Check(!Native.MatchesWorkflowy("",""),"no foreground");
+            var sent = new List<Stroke>();
+            bool focused = false;
+            var engine = new Engine(p,sent.Add,()=>focused);
+            Check(!engine.Down(Key.Mouse1,false,false,1) && !engine.Up(Key.Mouse1),"preserve Back outside Workflowy");
+            focused = true;
+            Check(engine.Down(Key.Mouse1,false,false,2) && engine.Current.Source == wf,"activate while held");
+            focused = false;
+            Check(!engine.Down('C',false,false,3) && engine.Up(Key.Mouse1) && sent.Count==0,"no Ctrl+Enter after focus switch");
+            focused = true;
+            var expected = new Dictionary<char,string> {
+                {'W',"Ctrl+Alt+Up"},{'S',"Ctrl+Alt+Down"},{'A',"Shift+Tab"},{'D',"Tab"},
+                {'R',"Alt+Shift+Up"},{'F',"Alt+Shift+Down"},{'Q',"Alt+Comma"},{'E',"Alt+Period"},
+                {'Z',"Ctrl+Up"},{'X',"Ctrl+Down"},{'C',"Ctrl+Enter"},{'V',"Shift+Enter"},
+                {'G',"Ctrl+Semicolon"},{'T',"Alt+T"}
+            };
+            foreach (var item in expected)
+            {
+                sent.Clear();
+                engine.Down(Key.Mouse1,false,false,0);
+                engine.Down(item.Key,false,false,1);
+                engine.Down(item.Key,false,true,2);
+                engine.Up(item.Key);
+                bool autoExit = item.Key == 'V' || item.Key == 'G';
+                Check(sent.Count==1 && sent[0].Chord==item.Value && (engine.Current==null)==autoExit &&
+                    Key.Describe(item.Value,true)!="" && Key.Describe(item.Value,false)=="",
+                    "Workflowy command " + item.Key);
+                if (autoExit) Check(!engine.Down('A',false,false,3) && !engine.Up('A'),"immediate text entry "+item.Key);
+                engine.Up(Key.Mouse1);
+            }
+            Check(engine.Current==null && !engine.Down('A',false,false,5),"ordinary typing after release");
+            engine.Down(Key.Mouse1,false,false,1);
+            Press(engine,'E'); Press(engine,'X'); Press(engine,'S');
+            Check(engine.Up(Key.Mouse1) && engine.Current==null,"multiple commands on one hold");
+            Press(engine,Key.Mouse2);
+            Check(engine.Current.Name=="桌面与导航","side button 2 unchanged");
+            var changed=p.Copy();
+            changed.Layers[0].CycleOrder=4;
+            focused=false;
+            engine=new Engine(changed,sent.Add,()=>focused);
+            for(int i=0;i<4;i++) Press(engine,Key.Mouse2);
+            Check(engine.Current==null,"skip restricted layer in cycle");
+            changed.Layers[0].WorkflowyOnly=false;
+            engine=new Engine(changed,sent.Add,()=>false);
+            Check(engine.Down(Key.Mouse1,false,false,1) && engine.Up(Key.Mouse1),"manual override");
+            using(var main = new MainForm(p,"obj/preview.xml",true)) Preview(main,"workflowy");
+            using(var edit = new MappingDialog(p,wf,"R")) Preview(edit,"workflowy-edit");
+            using(var dialog = new TryoutDialog(p))
+            {
+                dialog.StartPosition=FormStartPosition.Manual;
+                dialog.Location=new Point(-30000,-30000);
+                dialog.Opacity=0;
+                dialog.Show();
+                dialog.Controls.OfType<UiButton>().Single(b=>b.Text.StartsWith("模拟进入")).PerformClick();
+                WindowKey(dialog,'W'); WindowKey(dialog,'W',true);
+                Check(dialog.PreviewText==Key.Display("Ctrl+Alt+Up"),"Workflowy simulation");
+                WindowKey(dialog,'V'); WindowKey(dialog,'V',true);
+                Check(dialog.PreviewText==Key.Display("Shift+Enter"),"note preview after automatic release");
+                WindowKey(dialog,'D'); WindowKey(dialog,'D',true);
+                Check(dialog.PreviewText=="D","typing in note");
+            }
+        }
+        static void Run()
+        {
+            var p = Profile.Defaults();
+            var sent = new List<Stroke>();
+            var e = new Engine(p,sent.Add);
+            int tab = Key.Codes["Tab"];
+            Check(e.Triggers.Count == 1,"default only Tab");
+            Check(!e.Down('D',false,false,0) && !e.Up('D') && sent.Count == 0, "normal typing");
+            Check(e.Down(tab,false,false,1) && sent.Count == 0,"defer tap");
+            Check(e.Down(tab,false,true,2) && e.Up(tab) && e.Current == null,"repeat, release");
+            Check(sent.Single().KeysDown.SequenceEqual(new[] {9}),"native Tab on tap");
+            sent.Clear();
+            Check(!e.Down(tab,true,false,3) && !e.Up(tab),"modified Tab passes through");
+            Check(!e.Down(tab,false,true,4),"pre-held Tab passes through");
+            e.Down(tab,false,false,5);
+            Check(e.Down('A',false,false,6) && e.Down('A',false,true,7) && e.Up('A'),"desktop consumes repeat");
+            Check(sent.Single().KeysDown.SequenceEqual(new[] {91,162,37}),"Win Ctrl Left");
+            Check(e.Down('D',false,false,8) && e.Up(tab) && e.Current == null,"release leader first");
+            Check(e.Down('D',false,true,9) && e.Up('D') && sent.Count == 2,"no stray letters");
+            Check(sent.Last().KeysDown.SequenceEqual(new[] {91,162,39}),"Win Ctrl Right");
+            var events = Native.BuildInput(sent.Last());
+            Check(Marshal.SizeOf(typeof(Native.INPUT)) == (IntPtr.Size == 8 ? 40 : 28), "native INPUT alignment");
+            Check(Marshal.SizeOf(typeof(Native.PadState)) == 16, "XInput alignment");
+            Check(events.Select(x => (int)x.value.kb.vk).SequenceEqual(new[] {91,162,39,39,162,91}),"reverse release order");
+            Check(events.Select(x => (int)x.value.kb.flags).SequenceEqual(new[] {1,0,1,3,2,3}),"extended flags");
+            sent.Clear();
+            e.Down(tab,false,false,0);
+            Check(!e.Down('F',false,false,1) && !e.Up('F') && e.Up(tab) && sent.Count == 0,"unmapped key");
+            e.Down(tab,false,false,0);
+            Check(!e.Down('D',true,false,1) && !e.Up('D') && e.Up(tab) && sent.Count == 0,"no accidental modifier");
+            e.Down(tab,false,false,0);
+            e.Down('J',false,false,1); e.Down('J',false,true,2);
+            Check(sent.Count == 2 && sent.Last().KeysDown.Single()==40,"repeat navigation");
+            Check(e.Down(27,false,false,4) && e.Up(27) && e.Current==null,"Esc cancel");
+            e.Down('J',false,true,6);
+            Check(e.Up('J') && e.Up(tab) && sent.Count==2,"no repeat after Esc");
+            e.Down(tab,false,false,0); e.Down(32,false,false,1); e.Up(32); e.Up(tab);
+            Check(sent.Count==3 && sent[2].KeysDown.Single()==91, "Win key tap");
+            e.Down(tab,false,false,0); e.Down('E',false,false,1); e.Up('E'); e.Up(tab);
+            Check(sent.Last().KeysDown.SequenceEqual(new[] {91,69}),"Win E");
+            p.Layers[1].Trigger = "Mouse4";
+            p.Layers[1].Toggle = true;
+            e = new Engine(p,sent.Add);
+            e.Down(Key.Mouse1,false,false,0); e.Up(Key.Mouse1);
+            Check(e.Current != null && e.Current.Toggle,"toggle on");
+            e.Down('D',false,false,1); e.Up('D');
+            Check(sent.Last().KeysDown.Single()==35,"second layer D is End");
+            e.Down(Key.Mouse1,false,false,2); e.Up(Key.Mouse1);
+            Check(e.Current==null, "toggle off");
+            e.Down(Key.Mouse1,false,false,4); e.Up(Key.Mouse1);
+            e.Expire(4 + Engine.Timeout);
+            Check(e.Current == null,"idle timeout");
+            e.Down(tab,false,false,5); e.Down(Key.Mouse1,false,false,6);
+            e.Up(tab); e.Up(Key.Mouse1);
+            Check(e.Current!=null && e.Current.Toggle,"switch layers");
+            p.Layers[1].Trigger = "PadLB";
+            e = new Engine(p,sent.Add);
+            e.Down(Key.Codes["PadLB"],false,false,0);
+            Check(e.Current != null,"pad press");
+            e.PadLost();
+            Check(e.Current == null && e.Down(Key.Codes["PadLB"],false,false,3),"pad disconnect and reconnect");
+            p.Layers[1].Trigger = "Tab";
+            Invalid(p.Validate,"duplicate trigger");
+            p.Layers[1].Trigger = "A";
+            Invalid(p.Validate,"mapped trigger");
+            p.Layers[1].Trigger = "Fn";
+            Invalid(p.Validate,"unobservable Fn");
+            p = Profile.Defaults();
+            p.Layers[0].Maps.Add(new Binding("W","Win+L"));
+            Invalid(p.Validate,"reserved lock key");
+            p.Layers[0].Maps.Last().To = "Ctrl+F99";
+            Invalid(p.Validate,"invalid output");
+            p = Profile.Defaults();
+            p.Save("obj/test.xml");
+            p.Save("obj/test.xml");
+            var read = Profile.Read("obj/test.xml");
+            Check(read.Layers.Count==2 && read.Layers[0].Maps[1].To=="Win+Ctrl+Right","XML roundtrip");
+            using (var main = new MainForm(read,"obj/preview.xml",true)) Preview(main,"main");
+            using (var dlg = new MappingDialog(read,read.Layers[0],"A")) Preview(dlg,"edit");
+            Check(!File.Exists("obj/preview.xml"), "opening settings has no side effects");
+            using (var dialog = new TryoutDialog(read))
+            {
+                dialog.StartPosition = FormStartPosition.Manual;
+                dialog.Location = new Point(-30000,-30000);
+                dialog.Opacity = 0;
+                dialog.Show();
+                WindowKey(dialog,9);
+                WindowKey(dialog,'A');
+                Check(dialog.PreviewText == Key.Display("Win+Ctrl+Left"), "WinForms Tab+A preview");
+                WindowKey(dialog,'A',true);
+                WindowKey(dialog,9,true);
+                WindowKey(dialog,'D');
+                Check(dialog.PreviewText == "D", "WinForms key-up ends layer");
+                WindowKey(dialog,'D',true);
+                WindowKey(dialog,9);
+                WindowKey(dialog,'D');
+                Check(dialog.PreviewText == Key.Display("Win+Ctrl+Right"), "WinForms Tab+D preview");
+                Preview(dialog,"tryout");
+            }
+            sent.Clear();
+            e = new Engine(read,sent.Add);
+            for (int i=0; i<200; i++)
+            {
+                e.Down(tab,false,false,i);
+                e.Down('A',false,false,i);
+                e.Up('A');
+                e.Down('D',false,false,i);
+                e.Up(tab);
+                e.Up('D');
+            }
+            Check(sent.Count == 400 && e.Current == null && !e.Interested('D'), "200 rapid desktop pairs");
+            e.Down(tab,false,false,Int32.MaxValue - 3);
+            e.Expire(Int32.MinValue + 5);
+            Check(e.Current != null, "timer wrap");
+            e.Reset();
+            Check(e.Current == null && !e.Up(tab), "stop clears state without tap");
+            e.Down(tab,false,false,1);
+            e.Expire(Engine.Timeout + 2);
+            Check(e.Current == null && e.Up(tab) && sent.Count == 400, "lost trigger release timeout");
+            CycleChecks();
+            WorkflowyChecks();
+        }
+        [STAThread] static int Main(string[] args)
+        {
+            try
+            {
+                if (args.Length > 0 && args[0] == "--icon") { IconFile(); return 0; }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Run();
+                Console.WriteLine("PASS {0} checks (no live input hooks or key injection)",count);
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+    }
+}

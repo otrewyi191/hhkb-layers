@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace HHKB
+{
+    // Pure input state machine. It keeps only the trigger and consumed keys until key-up.
+    internal sealed class Stroke
+    {
+        internal readonly int[] KeysDown;
+        internal readonly bool Repeat;
+        internal readonly string Chord;
+        internal Stroke(string chord)
+        {
+            Chord = chord;
+            KeysDown = chord.Split('+').Select(x => Key.Codes[x]).ToArray();
+            Repeat = KeysDown.Length == 1 && new[] { "Left", "Down", "Up", "Right",
+                "Home", "End", "PageUp", "PageDown", "VolumeUp", "VolumeDown" }.Contains(chord);
+        }
+    }
+
+    internal sealed class Layout
+    {
+        internal readonly Layer Source;
+        internal readonly int Position;
+        internal readonly string Name;
+        internal readonly int Trigger;
+        internal readonly bool Toggle;
+        internal readonly Stroke Tap;
+        internal readonly Dictionary<int, Stroke> Map = new Dictionary<int, Stroke>();
+        internal Layout(Layer layer, int position = 0)
+        {
+            Source = layer;
+            Position = position;
+            Name = layer.Name;
+            Trigger = position > 0 ? 0 : Key.Codes[layer.Trigger];
+            Toggle = position > 0 || layer.Toggle;
+            if (!Toggle && Trigger < Key.Mouse1) Tap = new Stroke(layer.Trigger);
+            foreach (var b in layer.Maps) Map.Add(Key.Codes[b.Key], new Stroke(b.To));
+        }
+    }
+
+    internal sealed class Engine
+    {
+        internal readonly HashSet<int> Triggers = new HashSet<int>();
+        readonly Dictionary<int, Layout> direct = new Dictionary<int, Layout>();
+        readonly List<Layout> cycle = new List<Layout>();
+        readonly int forward = -1, back = -1, cycleTimeout;
+        readonly bool includeBase;
+        int activator;
+        internal volatile Layout Current;
+        internal const int Timeout = 15000;
+        readonly Dictionary<int, Stroke> consumed = new Dictionary<int, Stroke>();
+        readonly Action<Stroke> send;
+        readonly Func<bool> workflowyFocused;
+        int lastUse;
+        bool tap;
+
+        internal Engine(Profile profile, Action<Stroke> send, Func<bool> workflowyFocused = null)
+        {
+            profile.Validate();
+            this.send = send;
+            // The local tryout window simulates Workflowy. Live input supplies a foreground test.
+            this.workflowyFocused = workflowyFocused ?? (() => true);
+            foreach (Layer l in profile.Layers)
+                if (l.Trigger != "" && l.Maps.Count != 0)
+                    direct.Add(Key.Codes[l.Trigger], new Layout(l));
+            Triggers.UnionWith(direct.Keys);
+            includeBase = profile.IncludeBase;
+            cycleTimeout = profile.CycleSeconds * 1000;
+            if (profile.CycleEnabled)
+            {
+                foreach (Layer layer in profile.Playable) cycle.Add(new Layout(layer,cycle.Count+1));
+                if (cycle.Count > 0)
+                {
+                    if (profile.NextKey != "") Triggers.Add(forward = Key.Codes[profile.NextKey]);
+                    if (profile.PreviousKey != "") Triggers.Add(back = Key.Codes[profile.PreviousKey]);
+                }
+            }
+            if (Triggers.Count == 0) throw new InvalidOperationException("请先给有映射的层指定直达键，或将它加入已配置按键的循环。");
+        }
+
+        internal void Cancel()
+        {
+            Current = null;
+            activator = 0;
+            tap = false;
+            // Suppress repeats until their matching up event, even if the layer is gone.
+            foreach (int code in consumed.Keys.ToArray()) consumed[code] = null;
+        }
+
+        internal void Reset()
+        {
+            Current = null;
+            activator = 0;
+            tap = false;
+            consumed.Clear();
+        }
+
+        internal void Expire(int now)
+        {
+            if (Current == null) return;
+            int timeout = Current.Position == 0 ? Timeout : cycleTimeout;
+            if (timeout > 0 && unchecked((uint)(now - lastUse)) >= timeout) Cancel();
+        }
+
+        internal bool Interested(int code)
+        {
+            return Current != null || Triggers.Contains(code) || consumed.ContainsKey(code);
+        }
+
+        bool Allowed(Layout l) { return !l.Source.WorkflowyOnly || workflowyFocused(); }
+
+        Layout Step(int direction)
+        {
+            // A direct entry into a cycle member counts as starting at that position.
+            int at = Current == null ? -1 : cycle.FindIndex(x => x.Source == Current.Source);
+            if (at < 0 && direction < 0) at = cycle.Count;
+            for (int i=0; i<cycle.Count; i++)
+            {
+                int target = at + direction;
+                if (includeBase && (target < 0 || target >= cycle.Count)) return null;
+                at = (target + cycle.Count) % cycle.Count;
+                if (Allowed(cycle[at])) return cycle[at];
+            }
+            return null;
+        }
+
+        void Enter(Layout next, int code, int now)
+        {
+            Cancel();
+            consumed[code] = null;
+            if (next == null) return;
+            activator = code;
+            lastUse = now;
+            tap = next.Tap != null;
+            Current = next;
+        }
+
+        internal bool Down(int code, bool modified, bool alreadyDown, int now)
+        {
+            if (Current != null && !Allowed(Current)) Cancel();
+            Stroke stroke;
+            if (consumed.TryGetValue(code, out stroke))
+            {
+                if (stroke != null && stroke.Repeat && Current != null && !modified)
+                {
+                    lastUse = now;
+                    send(stroke);
+                }
+                return true;
+            }
+            if (Current != null)
+            {
+                tap = false;
+                if (code == (int)Keys.Escape)
+                {
+                    Cancel();
+                    consumed[code] = null;
+                    return true;
+                }
+            }
+            // Preserve native Ctrl/Shift/Alt/Win shortcuts and keys held before entry.
+            if (modified || alreadyDown || Key.IsModifier(code)) return false;
+            Layout next;
+            if (code == forward || code == back)
+            {
+                next = Step(code == forward ? 1 : -1);
+                if (next == null && Current == null) return false;
+                Enter(next,code,now);
+                return true;
+            }
+            if (direct.TryGetValue(code, out next))
+            {
+                if (!Allowed(next)) return false;
+                bool turnOff = next.Toggle && Current != null && next.Source == Current.Source;
+                Enter(turnOff ? null : next,code,now);
+                return true;
+            }
+            if (Current == null || !Current.Map.TryGetValue(code, out stroke)) return false;
+            lastUse = now;
+            consumed[code] = stroke;
+            // These Workflowy actions place the caret in a text field. Allow immediate typing
+            // even if the user hasn't released the side button yet.
+            if (Current.Source.Workflowy && (stroke.Chord == "Shift+Enter" || stroke.Chord == "Ctrl+Semicolon" ||
+                stroke.Chord == "Ctrl+Alt+M" || stroke.Chord == "Alt+W")) Cancel();
+            send(stroke);
+            return true;
+        }
+
+        internal bool Up(int code)
+        {
+            if (!consumed.Remove(code)) return false;
+            if (Current != null && Current.Trigger == code && !Current.Toggle)
+            {
+                Stroke original = tap && Allowed(Current) ? Current.Tap : null;
+                Cancel();
+                if (original != null) send(original);
+            }
+            return true;
+        }
+
+        internal void PadLost()
+        {
+            if (activator >= Key.PadBase) Cancel();
+            foreach (int code in Triggers)
+                if (code >= Key.PadBase) consumed.Remove(code);
+        }
+    }
+}
