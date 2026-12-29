@@ -410,6 +410,137 @@ namespace HHKB
             Check(Profile.Read("obj/converted.xml").Layers.Single().Mode==MatchMode.Manual &&
                 !File.ReadAllText("obj/converted.xml").Contains("WorkflowyOnly"),"preserve legacy manual activation");
         }
+        static void ShortcutChecks()
+        {
+            var p=Profile.Portable();
+            p.Save("obj/Portable.xml");
+            p=Profile.Read("obj/Portable.xml");
+            Check(p.Layers.All(x=>x.Mode==MatchMode.Global) && p.Layers[0].Shortcut=="Tab+W" &&
+                p.NextKey=="Mouse5" && p.Playable.Count()==3,"portable manual-only defaults");
+            var sent=new List<Stroke>();
+            var e=new Engine(p,sent.Add);
+            int tab=Key.Codes["Tab"];
+            Check(e.Interested(tab) && !e.Interested('W'),"prefix arms second key only while held");
+            Press(e,tab);
+            Check(sent.Single().Chord=="Tab" && e.Current==null,"Tab still works on tap");
+            sent.Clear();
+            foreach(Keys mods in new[]{Keys.Shift,Keys.Control,Keys.Alt,Keys.Modifiers})
+                Check(!e.Down(tab,mods,false,1) && !e.Up(tab),"preserve modified Tab "+mods);
+            Check(e.Down(tab,false,false,1) && e.Interested('W') && e.Down('W',false,false,2),"Tab+W turns on");
+            Check(e.Current.Source.Workflowy && e.Current.ByShortcut && sent.Count==0,"no Tab, W or navigation leak");
+            Check(e.Down(tab,false,true,3) && e.Down('W',false,true,4) && e.Current.ByShortcut,"leader and target repeats ignored");
+            Check(e.Up(tab) && e.Down('W',false,true,5) && e.Up('W') && sent.Count==0,"release leader first");
+            e.Expire(1000000);
+            Check(e.Current.ByShortcut && e.Current.Source.Workflowy,"shortcut ignores normal timeout");
+            Press(e,'W');
+            Check(sent.Single().Chord=="Ctrl+Alt+Up","W by itself still navigates");
+            Press(e,'V');
+            Check(e.Current!=null && sent.Last().Chord=="Shift+Enter","hotkey remains until explicit exit");
+            e.Down(tab,false,false,10); Press(e,'W'); e.Up(tab);
+            Check(e.Current==null && sent.Count==2 && !e.Down('W',false,false,11) && !e.Up('W'),"toggle off with same chord");
+            e.Down(tab,false,false,12); Press(e,'D'); e.Up(tab);
+            Check(e.Current.Source==p.Layers[1],"desktop shortcut");
+            e.Down(tab,false,false,13); Press(e,'E'); e.Up(tab);
+            Check(e.Current.Source==p.Layers[2] && sent.Count==2,"switch from layer with mapped E");
+            e.Down(tab,false,false,14); Press(e,'M'); Press(e,'W'); e.Up(tab);
+            Check(e.Current.Source.Workflowy && sent.Count==2,"multiple intentional switches on one held prefix");
+            Press(e,27);
+            Check(e.Current==null && sent.Count==2 && !e.Up(27),"Esc exits and is consumed once");
+            e.Down(tab,false,false,15);
+            Check(!e.Down('B',false,false,16) && e.Up(tab) && !e.Up('B') &&
+                sent.Count==3 && sent.Last().Chord=="Tab","unmatched key restores Tab first");
+            e.Down(tab,false,false,17); e.Reset();
+            Check(!e.Up(tab) && sent.Count==3,"cancel deferred tap on pause");
+            Press(e,Key.Mouse2); Check(e.Current.Position==1,"mouse cycle still works");
+            e.Down(tab,false,false,18); Press(e,'W'); e.Up(tab);
+            Press(e,Key.Mouse2); Check(e.Current.Position==1,"manual layer can be replaced by cycle");
+            Check(!e.Down(Key.Mouse1,false,false,19),"mouse back not intercepted by manual default");
+            var custom=p.Copy();
+            custom.Layers[0].Shortcut="Ctrl+Shift+K";
+            custom.Layers[1].Shortcut="Space+A";
+            e=new Engine(custom,sent.Add);
+            Check(e.Interested('K') && !e.Down('K',Keys.Control,false,0),"exact modifier set required");
+            Check(e.Down('K',Keys.Shift|Keys.Control,false,1) && e.Up('K') && e.Current.Source.Workflowy,"custom modifier activates");
+            Check(e.Down('K',Keys.Shift|Keys.Control,false,2) && e.Up('K') && e.Current==null,"custom modifier exits");
+            e.Down(32,false,false,3);Press(e,'A');e.Up(32);
+            Check(e.Current.Source==custom.Layers[1],"custom ordinary prefix");
+            Press(e,32);
+            Check(sent.Last().Chord=="Win","tap uses the active layer's existing binding");
+            custom.Layers[0].Shortcut="Space+A"; Invalid(custom.Validate,"duplicate chords");
+            custom.Layers[0].Shortcut="X+X"; Invalid(custom.Validate,"identical keys");
+            custom.Layers[0].Shortcut="Tab+Esc"; Invalid(custom.Validate,"Esc reserved");
+            custom.Layers[0].Shortcut="Ctrl+Alt+Delete"; Invalid(custom.Validate,"reserved OS shortcut");
+            custom.Layers[0].Shortcut="Tab+W"; custom.Layers[1].Trigger="Tab"; Invalid(custom.Validate,"conflict with single trigger");
+            var old=Profile.Read("obj/Workflowy.xml");
+            Check(old.Layers.All(x=>x.Shortcut==""),"old XML remains unchanged");
+            old.Layers[0].Shortcut="Tab+W";
+            var focus=WindowContext.Resolving;
+            e=new Engine(old,sent.Add,()=>focus);
+            e.Down(tab,false,false,0); Press(e,'W'); e.Up(tab);
+            Check(e.Current!=null && e.Current.ByShortcut,"works without browser address or title");
+            focus=new WindowContext("chrome.exe","Chrome");
+            e.Expire(15200);
+            Check(e.Current!=null && e.Current.ByShortcut,"generic Chrome title does not cancel explicit choice");
+            focus=new WindowContext("Workflowy.exe","Work");
+            e.Expire(16200);
+            Check(e.Current.ByShortcut,"foreground rules cannot replace shortcut mode");
+            Press(e,27);e.Expire(17100);
+            Check(e.Current==null,"Esc does not re-enter immediately");
+            old.Layers[1].Shortcut="Tab+D";
+            focus=WindowContext.Resolving;
+            e=new Engine(old,sent.Add,()=>focus);
+            int before=sent.Count;
+            e.Down(tab,false,false,0);
+            focus=new WindowContext("Workflowy.exe","Work");
+            e.Expire(100);
+            Check(e.Current!=null && e.Current.Automatic,"automatic layer resolves during chord");
+            Press(e,'D'); e.Up(tab);
+            Check(e.Current!=null && e.Current.ByShortcut && e.Current.Source==old.Layers[1] &&
+                sent.Count==before,"explicit shortcut wins when match arrives between keys");
+            e=new Engine(p,sent.Add);
+            Press(e,Key.Mouse2);
+            e.Down(tab,false,false,14999); e.Expire(15100);
+            Press(e,'W'); e.Up(tab);
+            Check(e.Current!=null && e.Current.ByShortcut && e.Current.Source.Workflowy &&
+                sent.Count==before,"cycle timeout does not lose held prefix");
+            using(var dialog=new ShortcutDialog(old,old.Layers[0]))
+            {
+                dialog.Show();
+                dialog.Controls.OfType<Button>().Single(c=>c.Text=="清除绑定").PerformClick();
+                Check(old.Layers[0].Shortcut=="","clear previous shortcut");
+            }
+            using(var dialog=new ShortcutDialog(old,old.Layers[0]))
+            {
+                dialog.Show();
+                dialog.AcceptButton.PerformClick();
+                Check(old.Layers[0].Mode==MatchMode.Manual && old.Layers[0].Shortcut=="Tab+W" &&
+                    old.Layers[0].Rules.Count==2,"add shortcut to 1.3 automatic layer without losing rules");
+            }
+            using(var main=new MainForm(p,"obj/preview.xml",true)) Preview(main,"shortcuts");
+            using(var dialog=new ShortcutDialog(p,p.Layers[0]))
+            {
+                Preview(dialog,"shortcut-settings");
+                dialog.Show();
+                var secondary=dialog.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="第二键");
+                secondary.SelectedIndex=Array.IndexOf(LayerShortcuts.Endings,"D");
+                Check(!((Button)dialog.AcceptButton).Enabled,"conflicting shortcut cannot be saved");
+                secondary.SelectedIndex=Array.IndexOf(LayerShortcuts.Endings,"Q");
+                dialog.AcceptButton.PerformClick();
+                Check(p.Layers[0].Shortcut=="Tab+Q","custom shortcut from UI");
+            }
+            p=Profile.Read("obj/Portable.xml");
+            using(var dialog=new TryoutDialog(p))
+            {
+                dialog.StartPosition=FormStartPosition.Manual;
+                dialog.Location=new Point(-30000,-30000); dialog.Opacity=0; dialog.Show();
+                WindowKey(dialog,tab); WindowKey(dialog,'W'); WindowKey(dialog,'W',true); WindowKey(dialog,tab,true);
+                Check(dialog.PreviewText=="Workflowy","WinForms preview enters layer");
+                WindowKey(dialog,'W'); WindowKey(dialog,'W',true);
+                Check(dialog.PreviewText==Key.Display("Ctrl+Alt+Up"),"WinForms preview maps W");
+                WindowKey(dialog,tab); WindowKey(dialog,'W'); WindowKey(dialog,tab,true); WindowKey(dialog,'W',true);
+                Check(dialog.PreviewText=="普通输入","WinForms preview toggles off");
+            }
+        }
         static void Run()
         {
             var p = Profile.Defaults();
@@ -532,6 +663,7 @@ namespace HHKB
             CycleChecks();
             WorkflowyChecks();
             ContextChecks();
+            ShortcutChecks();
         }
         [STAThread] static int Main(string[] args)
         {

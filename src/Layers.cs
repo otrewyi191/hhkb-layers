@@ -135,6 +135,7 @@ namespace HHKB
     {
         [XmlAttribute] public string Name;
         [XmlAttribute] public string Trigger = "";
+        [XmlAttribute] public string Shortcut = "";
         [XmlAttribute] public bool Toggle;
         [XmlAttribute] public int CycleOrder;
         [XmlAttribute] public bool Workflowy;
@@ -244,6 +245,25 @@ namespace HHKB
             } };
         }
 
+        internal static Profile Portable()
+        {
+            var p = Defaults();
+            p.NextKey = "Mouse5";
+            p.Layers[0].Trigger = "";
+            p.Layers.Add(WindowsLayer());
+            string[] shortcuts = { "Tab+D", "Tab+E", "Tab+M" };
+            for (int i=0; i<p.Layers.Count; i++)
+            {
+                p.Layers[i].CycleOrder = i+1;
+                p.Layers[i].Shortcut = shortcuts[i];
+            }
+            var wf = WorkflowyLayer();
+            wf.Mode = MatchMode.Global;
+            wf.Shortcut = "Tab+W";
+            p.Layers.Insert(0,wf);
+            return p;
+        }
+
         internal void Validate()
         {
             if (Layers.Count < 1 || Layers.Count > 12) throw new InvalidDataException("请保留 1 至 12 个按键层。");
@@ -278,6 +298,7 @@ namespace HHKB
                 if (!Key.Triggers.Contains(layer.Trigger) || !triggers.Add(layer.Trigger))
                     throw new InvalidDataException("触发键无效或重复，请为每层使用不同的触发键。");
             }
+            LayerShortcuts.Validate(Layers,triggers);
             foreach (Layer layer in Layers)
             {
                 var used = new HashSet<string>();
@@ -285,7 +306,7 @@ namespace HHKB
                 {
                     if (!Key.Keyboard.Contains(b.Key) || b.Key == "Esc" || !used.Add(b.Key))
                         throw new InvalidDataException(layer.Name + " 中有无效或重复的按键。");
-                    if (triggers.Contains(b.Key) && (layer.Trigger.Length > 0 || InCycle(layer) || layer.Mode == MatchMode.Automatic))
+                    if (triggers.Contains(b.Key) && (layer.Trigger.Length > 0 || layer.Shortcut.Length > 0 || InCycle(layer) || layer.Mode == MatchMode.Automatic))
                         throw new InvalidDataException("按键 " + Key.Titles[b.Key] + " 在「" + layer.Name + "」已有映射，不能同时用作触发键。");
                     string[] parts = (b.To ?? "").Split('+');
                     if ((b.To != "Win" && !Key.Keyboard.Contains(parts.Last())) ||

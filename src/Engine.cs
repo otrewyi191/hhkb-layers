@@ -28,16 +28,18 @@ namespace HHKB
         internal readonly int Trigger;
         internal readonly bool Toggle;
         internal readonly bool Automatic;
+        internal readonly bool ByShortcut;
         internal readonly Stroke Tap;
         internal readonly Dictionary<int, Stroke> Map = new Dictionary<int, Stroke>();
-        internal Layout(Layer layer, int position = 0, bool automatic = false)
+        internal Layout(Layer layer, int position = 0, bool automatic = false, bool byShortcut = false)
         {
             Source = layer;
             Position = position;
             Name = layer.Name;
             Automatic = automatic;
-            Trigger = automatic || position > 0 ? 0 : Key.Codes[layer.Trigger];
-            Toggle = automatic || position > 0 || layer.Toggle;
+            ByShortcut = byShortcut;
+            Trigger = automatic || byShortcut || position > 0 ? 0 : Key.Codes[layer.Trigger];
+            Toggle = automatic || byShortcut || position > 0 || layer.Toggle;
             if (!Toggle && Trigger < Key.Mouse1) Tap = new Stroke(layer.Trigger);
             foreach (var b in layer.Maps) Map.Add(Key.Codes[b.Key], new Stroke(b.To));
         }
@@ -47,6 +49,11 @@ namespace HHKB
     {
         internal readonly HashSet<int> Triggers = new HashSet<int>();
         readonly Dictionary<int, Layout> direct = new Dictionary<int, Layout>();
+        readonly Dictionary<int, Dictionary<int, Layout>> shortcuts = new Dictionary<int, Dictionary<int, Layout>>();
+        readonly Dictionary<int, Stroke> prefixes = new Dictionary<int, Stroke>();
+        readonly HashSet<int> modifierTargets = new HashSet<int>();
+        int prefix;
+        Stroke pending;
         readonly List<Layout> cycle = new List<Layout>();
         readonly int forward = -1, back = -1, cycleTimeout;
         readonly bool includeBase;
@@ -77,6 +84,25 @@ namespace HHKB
                     automatic.Add(new Layout(l,0,true));
                 if (l.Trigger != "" && l.Maps.Count != 0)
                     direct.Add(Key.Codes[l.Trigger], new Layout(l));
+                if (l.Shortcut != "" && l.Maps.Count != 0)
+                {
+                    string first = LayerShortcuts.Prefix(l.Shortcut);
+                    int key = Key.Codes[LayerShortcuts.Ending(l.Shortcut)];
+                    Keys mods;
+                    int start;
+                    if (LayerShortcuts.Modifiers.TryGetValue(first,out mods))
+                    {
+                        start = (int)mods;
+                        modifierTargets.Add(key);
+                    }
+                    else
+                    {
+                        start = Key.Codes[first];
+                        prefixes[start] = new Stroke(first);
+                    }
+                    if (!shortcuts.ContainsKey(start)) shortcuts[start] = new Dictionary<int,Layout>();
+                    shortcuts[start].Add(key,new Layout(l,0,false,true));
+                }
             }
             Triggers.UnionWith(direct.Keys);
             includeBase = profile.IncludeBase;
@@ -90,11 +116,16 @@ namespace HHKB
                     if (profile.PreviousKey != "") Triggers.Add(back = Key.Codes[profile.PreviousKey]);
                 }
             }
-            if (Triggers.Count == 0 && automatic.Count == 0) throw new InvalidOperationException("请给有映射的层设置自动匹配、直达键或循环。");
+            if (Triggers.Count == 0 && automatic.Count == 0 && shortcuts.Count == 0)
+                throw new InvalidOperationException("请给有映射的层设置组合键、自动匹配、直达键或循环。");
         }
 
-        internal void Cancel()
+        internal void Cancel(bool keepHeldPrefix = false)
         {
+            // A rule change or a timeout can occur between Tab down and the next
+            // key. Finish that chord, but don't replay the old layer's tap.
+            if (!keepHeldPrefix) prefix = 0;
+            pending = null;
             Current = null;
             activator = 0;
             tap = false;
@@ -104,6 +135,8 @@ namespace HHKB
 
         internal void Reset()
         {
+            prefix = 0;
+            pending = null;
             match = saved = null;
             focus = null;
             resolving = false;
@@ -116,19 +149,20 @@ namespace HHKB
         internal void Expire(int now)
         {
             RefreshContext(now);
-            if (resolving || Current == null || Current.Automatic) return;
+            if (resolving || Current == null || Current.Automatic || Current.ByShortcut) return;
             int timeout = Current.Position == 0 ? Timeout : cycleTimeout;
-            if (timeout > 0 && unchecked((uint)(now - lastUse)) >= timeout) Cancel();
+            if (timeout > 0 && unchecked((uint)(now - lastUse)) >= timeout) Cancel(keepHeldPrefix: true);
         }
 
         internal bool Interested(int code)
         {
-            return automatic.Count != 0 || Current != null || Triggers.Contains(code) || consumed.ContainsKey(code);
+            return prefix != 0 || prefixes.ContainsKey(code) || modifierTargets.Contains(code) ||
+                automatic.Count != 0 || Current != null || Triggers.Contains(code) || consumed.ContainsKey(code);
         }
 
         bool Allowed(Layout l)
         {
-            return foreground == null || l.Source.Mode == MatchMode.Global || l.Source.MatchScore(focus) > 0;
+            return l.ByShortcut || foreground == null || l.Source.Mode == MatchMode.Global || l.Source.MatchScore(focus) > 0;
         }
 
         internal void RefreshContext(int now)
@@ -148,9 +182,17 @@ namespace HHKB
                 best = score;
                 next = candidate;
             }
+            // A deliberate shortcut overrides automatic activation, including a change of tab.
+            // Remember the match so Esc doesn't immediately reactivate the layer.
+            if (Current != null && Current.ByShortcut)
+            {
+                match = next;
+                saved = null;
+                return;
+            }
             if (match == next)
             {
-                if (Current != null && !Allowed(Current)) Cancel();
+                if (Current != null && !Allowed(Current)) Cancel(keepHeldPrefix: true);
                 return;
             }
             if (match == null)
@@ -159,7 +201,7 @@ namespace HHKB
                 savedActivator = activator;
                 savedElapsed = unchecked(now - lastUse);
             }
-            Cancel();
+            Cancel(keepHeldPrefix: true);
             match = next;
             if (next != null)
             {
@@ -211,11 +253,52 @@ namespace HHKB
 
         internal bool Down(int code, bool modified, bool alreadyDown, int now)
         {
+            return Down(code,modified ? Keys.Modifiers : Keys.None,alreadyDown,now);
+        }
+
+        void FlushPrefix()
+        {
+            Stroke original = pending;
+            pending = null;
+            prefix = 0;
+            if (original != null) send(original);
+        }
+
+        bool TryShortcut(int code, Keys modifiers, bool alreadyDown, int now)
+        {
+            bool plain = modifiers == Keys.None;
+            int start = plain ? prefix : (int)modifiers;
+            Dictionary<int,Layout> choices;
+            Layout target;
+            if (!alreadyDown && start != 0 && shortcuts.TryGetValue(start,out choices) &&
+                choices.TryGetValue(code,out target))
+            {
+                bool off = Current != null && Current.Source == target.Source;
+                saved = null;
+                Enter(off ? null : target,code,now);
+                // Enter clears the deferred tap. Keep a held prefix available for another
+                // intentional press, but never turn a keyboard repeat into another toggle.
+                if (plain) prefix = start;
+                return true;
+            }
+            if (prefix != 0) FlushPrefix();
+            Stroke original;
+            if (!plain || alreadyDown || !prefixes.TryGetValue(code,out original)) return false;
+            prefix = code;
+            Stroke mapped;
+            pending = Current != null && Current.Map.TryGetValue(code,out mapped) ? mapped : original;
+            consumed[code] = null;
+            return true;
+        }
+
+        internal bool Down(int code, Keys modifiers, bool alreadyDown, int now)
+        {
+            bool modified = modifiers != Keys.None;
             RefreshContext(now);
             Stroke stroke;
             if (consumed.TryGetValue(code, out stroke))
             {
-                if (!resolving && stroke != null && stroke.Repeat && Current != null && !modified)
+                if ((!resolving || (Current != null && Current.ByShortcut)) && stroke != null && stroke.Repeat && Current != null && !modified)
                 {
                     lastUse = now;
                     send(stroke);
@@ -232,7 +315,8 @@ namespace HHKB
                     return true;
                 }
             }
-            if (resolving) return false;
+            if (shortcuts.Count != 0 && TryShortcut(code,modifiers,alreadyDown,now)) return true;
+            if (resolving && (Current == null || !Current.ByShortcut)) return false;
             // Preserve native Ctrl/Shift/Alt/Win shortcuts and keys held before entry.
             if (modified || alreadyDown || Key.IsModifier(code)) return false;
             Layout next;
@@ -255,7 +339,7 @@ namespace HHKB
             consumed[code] = stroke;
             // These Workflowy actions place the caret in a text field. Allow immediate typing
             // even if the user hasn't released the side button yet.
-            if (Current.Source.Workflowy && (stroke.Chord == "Shift+Enter" || stroke.Chord == "Ctrl+Semicolon" ||
+            if (!Current.ByShortcut && Current.Source.Workflowy && (stroke.Chord == "Shift+Enter" || stroke.Chord == "Ctrl+Semicolon" ||
                 stroke.Chord == "Ctrl+Alt+M" || stroke.Chord == "Alt+W")) Cancel();
             send(stroke);
             return true;
@@ -265,6 +349,7 @@ namespace HHKB
         {
             if (saved != null && !saved.Toggle && savedActivator == code) saved = null;
             if (!consumed.Remove(code)) return false;
+            if (prefix == code) FlushPrefix();
             if (Current != null && Current.Trigger == code && !Current.Toggle)
             {
                 Stroke original = !resolving && tap && Allowed(Current) ? Current.Tap : null;

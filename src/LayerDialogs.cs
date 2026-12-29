@@ -38,6 +38,7 @@ namespace HHKB
             templates = new[] { new Layer(), Profile.WindowsLayer(), Profile.BrowserLayer(),
                 defaults.Layers[0], defaults.Layers[1], Profile.WorkflowyLayer(), selected.Copy() };
             templates.Last().Mode = MatchMode.Global;
+            templates.Last().Shortcut = "";
             templates.Last().Rules.Clear();
             Ui.Label(this,"新建按键层",22,14,403,38,21,true);
             Ui.Label(this,"名称",23,67,98,30);
@@ -59,18 +60,9 @@ namespace HHKB
             mode.Enabled = false;
             direct.SelectedIndexChanged += delegate { mode.Enabled = direct.SelectedIndex > 0; };
             include = SwitchPicker.Check(this,"加入循环末尾",25,250,410,p.CycleEnabled);
-            string normalTip = p.CycleEnabled ? "只用循环键时，直达键可以留空。空白层会暂时跳过。" :
-                "可稍后在「循环设置」中指定循环键。空白层会暂时跳过。";
-            var tip = Ui.Label(this,normalTip,22,278,423,25,13,false,Ui.Muted);
+            Ui.Label(this,"可留空直达键，创建后点击「切层组合键」设置快捷键。",22,278,423,25,13,false,Ui.Muted);
             template.SelectedIndexChanged += delegate {
-                bool outline = templates[template.SelectedIndex].Mode == MatchMode.Automatic;
-                tip.Text = outline ? "默认自动进入。创建后可在「应用与网页」中调整。" : normalTip;
-                if (outline && direct.SelectedIndex == 0 && !p.Layers.Any(l=>l.Trigger=="Mouse4") &&
-                    p.NextKey!="Mouse4" && p.PreviousKey!="Mouse4")
-                {
-                    direct.SelectedIndex = Array.IndexOf(SwitchPicker.Keys,"Mouse4");
-                    include.Checked = false;
-                }
+                if (templates[template.SelectedIndex].Workflowy && direct.SelectedIndex == 0) include.Checked = false;
             };
             CancelButton = Ui.Button(this,"取消",240,318,84,36,Close);
             AcceptButton = Ui.Button(this,"创建",335,318,103,36,Save,true);
@@ -78,6 +70,7 @@ namespace HHKB
         void Save()
         {
             Layer layer = templates[template.SelectedIndex].Copy();
+            layer.Mode = MatchMode.Global;
             layer.Name = name.Text.Trim();
             layer.Trigger = SwitchPicker.Keys[direct.SelectedIndex];
             layer.Toggle = mode.SelectedIndex == 1;
@@ -140,7 +133,7 @@ namespace HHKB
             };
             checklist.SelectedIndex = 0;
             includeBase = SwitchPicker.Check(this,"末尾加入普通输入",25,378,241,p.IncludeBase);
-            indicator = SwitchPicker.Check(this,"显示循环层和自动层浮窗",290,378,245,p.ShowIndicator);
+            indicator = SwitchPicker.Check(this,"显示组合键、循环和自动层浮窗",271,378,270,p.ShowIndicator);
             Ui.Label(this,"无映射操作后自动退出",22,419,190,30);
             timeout = Ui.Choice(this,new[] {"15 秒","30 秒","60 秒","不自动退出"},214,420,193,"自动退出时间");
             timeout.SelectedIndex = Array.IndexOf(seconds,p.CycleSeconds);

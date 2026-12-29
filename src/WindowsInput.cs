@@ -224,11 +224,15 @@ namespace HHKB
             stop = true;
         }
 
-        static bool Modified()
+        static Keys HeldModifiers()
         {
-            return Native.GetAsyncKeyState(0x10) < 0 || Native.GetAsyncKeyState(0x11) < 0 ||
-                Native.GetAsyncKeyState(0x12) < 0 || Native.GetAsyncKeyState(0x5B) < 0 ||
-                Native.GetAsyncKeyState(0x5C) < 0;
+            if (Native.GetAsyncKeyState(0x5B) < 0 || Native.GetAsyncKeyState(0x5C) < 0)
+                return Keys.Modifiers; // Windows shortcuts are never layer switches.
+            Keys mask = Keys.None;
+            if (Native.GetAsyncKeyState(0x10) < 0) mask |= Keys.Shift;
+            if (Native.GetAsyncKeyState(0x11) < 0) mask |= Keys.Control;
+            if (Native.GetAsyncKeyState(0x12) < 0) mask |= Keys.Alt;
+            return mask;
         }
 
         IntPtr KeyboardHook(int code, IntPtr message, IntPtr data)
@@ -245,7 +249,7 @@ namespace HHKB
                         if (up && engine.Current != null && engine.Current.Trigger == vk)
                             engine.RefreshContext(Environment.TickCount);
                         if (up ? engine.Up(vk) : engine.Interested(vk) &&
-                            engine.Down(vk, Modified(), Native.GetAsyncKeyState(vk) < 0, Environment.TickCount))
+                            engine.Down(vk, HeldModifiers(), Native.GetAsyncKeyState(vk) < 0, Environment.TickCount))
                             return new IntPtr(1);
                     }
                 }
@@ -265,7 +269,7 @@ namespace HHKB
                     {
                         int button = Marshal.ReadInt32(data, 8) >> 16;
                         int key = button == 1 ? Key.Mouse1 : Key.Mouse2;
-                        if (msg == 0x20c ? engine.Up(key) : engine.Down(key, Modified(), false, Environment.TickCount))
+                        if (msg == 0x20c ? engine.Up(key) : engine.Down(key, HeldModifiers(), false, Environment.TickCount))
                             return new IntPtr(1);
                     }
                 }
@@ -294,7 +298,7 @@ namespace HHKB
                     int mask = code - Key.PadBase;
                     if (((state.buttons ^ previousButtons) & mask) == 0) continue;
                     if ((state.buttons & mask) == 0) engine.Up(code);
-                    else engine.Down(code, Modified(), false, Environment.TickCount);
+                    else engine.Down(code, HeldModifiers(), false, Environment.TickCount);
                 }
             }
             previousButtons = state.buttons;

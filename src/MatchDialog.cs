@@ -25,7 +25,7 @@ namespace HHKB
             Ui.Label(this,"应用与网页",21,12,192,41,21,true);
             Ui.Label(this,layer.Name,213,14,364,38,15,true,Ui.Green).TextAlign = ContentAlignment.MiddleRight;
             Ui.Label(this,"进入方式",23,67,103,30,14,true);
-            mode = Ui.Choice(this,new[] { "不限制，手动切层", "只在匹配时允许手动切层", "匹配后自动进入，离开后恢复原层" },
+            mode = Ui.Choice(this,new[] { "不限制，手动切层", "仅在匹配时允许直达键和循环键进入", "匹配后自动进入，离开后恢复原层" },
                 127,68,449,"进入方式");
             mode.SelectedIndex = (int)layer.Mode;
             summary = Ui.Label(this,"",23,105,553,29,13,false,Ui.Muted);
@@ -61,8 +61,8 @@ namespace HHKB
 
         void Explain()
         {
-            summary.Text = new[] { "已保存的条件将保留，但不会参与匹配。", "使用直达键或循环键进入，切出匹配范围时退出。",
-                "无需直达键。按 Esc 暂停本次自动进入，离开后再回来即可重新触发。" }[mode.SelectedIndex];
+            summary.Text = new[] { "已保存的条件将保留，但不会参与匹配。", "直达或循环进入后，切出匹配范围时退出。切层组合键始终全局生效。",
+                "按 Esc 暂停本次自动进入。用组合键选中的层优先，切换窗口仍会保留。" }[mode.SelectedIndex];
             select.Enabled = kind.SelectedIndex == 0 && !reading;
             hint.ForeColor = Ui.Muted;
             hint.Text = new[] {

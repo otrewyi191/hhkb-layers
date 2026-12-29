@@ -38,7 +38,8 @@ namespace HHKB
             outlineLayer = selected != null && IsPreviewable(selected) ? selected : profile.Layers.FirstOrDefault(IsPreviewable);
             if (outlineLayer != null)
             {
-                detail.Text = "点击下方的模拟按钮，再按层内按键";
+                detail.Text = outlineLayer.Shortcut == "" ? "点击下方的模拟按钮，再按层内按键" :
+                    "按 " + Key.Display(outlineLayer.Shortcut) + " 进入或退出，再试层内按键";
                 outline = Ui.Button(this,"模拟进入 " + outlineLayer.Name + " 层",23,profile.CycleEnabled ? 346 : 266,443,38,SimulateOutline,true);
                 outline.TabStop = false;
             }
@@ -89,7 +90,12 @@ namespace HHKB
             string name = engine.Current == null ? "普通按键" : engine.Current.Name;
             if (layer.Text == name) return;
             layer.Text = name;
-            if (engine.Current != null && engine.Current.Position > 0)
+            if (engine.Current != null && engine.Current.ByShortcut)
+            {
+                display.Text = name;
+                detail.Text = "再按 " + Key.Display(engine.Current.Source.Shortcut) + " 或 Esc 退出";
+            }
+            else if (engine.Current != null && engine.Current.Position > 0)
             {
                 display.Text = name;
                 detail.Text = "已进入第 " + engine.Current.Position + " 个循环层，请按层内按键";
@@ -115,9 +121,10 @@ namespace HHKB
         bool HandleMessage(Message m)
         {
             // Leave Alt accelerators and system-owned shortcuts to Windows.
-            if (m.Msg != 0x100 && m.Msg != 0x101) return false;
+            if (m.Msg != 0x100 && m.Msg != 0x101 &&
+                !((m.Msg == 0x104 || m.Msg == 0x105) && (ModifierKeys & Keys.Control) != 0)) return false;
             int code = (int)m.WParam;
-            bool up = m.Msg == 0x101;
+            bool up = m.Msg == 0x101 || m.Msg == 0x105;
             if (up) engine.Up(code);
             else
             {
@@ -133,7 +140,7 @@ namespace HHKB
                     display.Text = id == null ? ((Keys)code).ToString() : Key.Titles[id];
                     detail.Text = engine.Triggers.Contains(code) ? "触发键" : "原按键";
                 }
-                engine.Down(code, ModifierKeys != Keys.None, repeat, Environment.TickCount);
+                engine.Down(code, ModifierKeys, repeat, Environment.TickCount);
             }
             UpdateLayer();
             return true;

@@ -16,7 +16,7 @@ namespace HHKB
         Layer selected;
         WindowsInput input;
         readonly Label heading, status, tip, total, help;
-        readonly UiButton scope;
+        readonly UiButton scope, shortcut;
         readonly UiButton power, save, add, rename, remove, newMap, test, cycle;
         readonly Panel sidebar, maps;
         readonly ComboBox trigger, mode;
@@ -36,7 +36,7 @@ namespace HHKB
             config = file;
             profile = p;
             selected = profile.Layers[0];
-            Text = "HHKB Layers 1.3";
+            Text = "HHKB Layers 1.4";
             AutoScaleMode = AutoScaleMode.None;
             Font = Ui.Font();
             StartPosition = FormStartPosition.CenterScreen;
@@ -72,7 +72,8 @@ namespace HHKB
             Ui.Label(bar,"Esc  退出当前层",18,480,168,23,13,true,Ui.Green);
             Ui.Button(bar,"最小化到托盘",18,511,158,34,ToTray,false,true);
 
-            heading = Ui.Label(this,"",219,84,362,40,21,true);
+            heading = Ui.Label(this,"",219,84,161,40,21,true);
+            shortcut = Ui.Button(this,"切层组合键",386,87,173,34,EditShortcut,true);
             scope = Ui.Button(this,"应用与网页",570,87,153,34,EditRules,false,true);
             rename = Ui.Button(this,"重命名",731,87,90,32,Rename);
             remove = Ui.Button(this,"删除",830,87,64,32,DeleteLayer);
@@ -139,6 +140,7 @@ namespace HHKB
         {
             syncing = true;
             heading.Text = selected.Name;
+            shortcut.Text = selected.Shortcut == "" ? "＋ 切层组合键" : "组合键   " + Key.Display(selected.Shortcut);
             scope.Text = selected.Mode == MatchMode.Global ? "应用与网页" : "应用与网页  ·  " + selected.Rules.Count;
             trigger.SelectedIndex = Array.IndexOf(SwitchPicker.Keys,selected.Trigger);
             mode.SelectedIndex = selected.Trigger == "" ? -1 : selected.Toggle ? 1 : 0;
@@ -158,6 +160,7 @@ namespace HHKB
                 if (l.Trigger == "Mouse4" || l.Trigger == "Mouse5")
                     hotkey = (l.Trigger == "Mouse4" ? "侧键 1" : "侧键 2") + (l.Toggle ? "  ·  切换" : "  ·  按住");
                 btn.Subtitle = l.Maps.Count == 0 ? "空层，暂时跳过" :
+                    l.Shortcut != "" ? Key.Display(l.Shortcut) :
                     l.Mode == MatchMode.Automatic ? "自动  ·  " + l.Rules.Count + " 个条件" :
                     profile.InCycle(l) ? "循环 " + (profile.Playable.ToList().IndexOf(l)+1) +
                         (l.Trigger == "" ? "" : "  ·  " + Key.Titles[l.Trigger]) :
@@ -214,6 +217,9 @@ namespace HHKB
             else if (key == "Delete" && b == null) tip.Text = "若已把 Delete 拨成退格，请从「添加映射」中选择 Backspace。";
             else if (b != null) tip.Text = Key.Titles[key] + "    →    " + Key.Display(b.To) + "     " + Key.Describe(b.To,selected.Workflowy);
             else if (selected.Maps.Count == 0) tip.Text = "此层还没有映射，启用时会跳过。";
+            else if (selected.Shortcut != "") tip.Text = "按 " + Key.Display(selected.Shortcut) +
+                " 进入或退出本层。Esc 恢复普通输入。" +
+                (selected.Mode == MatchMode.Automatic ? "此层还启用了自动进入。" : "组合键在所有窗口生效。");
             else if (selected.Mode == MatchMode.Automatic)
                 tip.Text = "匹配后自动进入，离开恢复原层。按 Esc 暂停本次匹配，方便打字。";
             else if (selected.Mode == MatchMode.Manual)
@@ -225,7 +231,7 @@ namespace HHKB
                 string bText = profile.PreviousKey == "" ? "" : Key.Titles[profile.PreviousKey] + " 切到上一层";
                 tip.Text = String.Join("，",new[] { a,bText }.Where(s => s != "")) + "。Esc 返回普通输入。";
             }
-            else if (selected.Trigger == "") tip.Text = "设置直达键、加入循环，或在「应用与网页」中设置自动进入。";
+            else if (selected.Trigger == "") tip.Text = "设置切层组合键、直达键、循环或自动进入。";
             else if (Key.Codes[selected.Trigger] >= Key.PadBase) tip.Text = "读取第一个 XInput 手柄，游戏仍会收到原按键。15 秒无操作后自动退出该层。";
             else if (Key.Codes[selected.Trigger] >= Key.Mouse1) tip.Text = "该侧键的原功能会被占用。15 秒无操作后自动退出该层。";
             else if (selected.Toggle) tip.Text = "单按 " + Key.Titles[selected.Trigger] + " 切换层，原功能停用。15 秒无操作后自动退出。";
@@ -248,6 +254,11 @@ namespace HHKB
         void EditRules()
         {
             using (var dialog = new MatchDialog(profile,selected))
+                if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
+        }
+        void EditShortcut()
+        {
+            using (var dialog = new ShortcutDialog(profile,selected))
                 if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
         }
         void Rename()
@@ -336,7 +347,7 @@ namespace HHKB
             if (active != current)
             {
                 current = active;
-                if (active != null && (active.Position > 0 || active.Automatic))
+                if (active != null && (active.Position > 0 || active.Automatic || active.ByShortcut))
                 {
                     if (profile.ShowIndicator) indicator.Display(active,profile.Playable.Count());
                     if (selected != active.Source) { selected = active.Source; Bind(); return; }
@@ -356,7 +367,7 @@ namespace HHKB
             tray.Text = "HHKB Layers    " + status.Text;
             tray.Icon = !run ? pausedIcon : current == null ? readyIcon : activeIcon;
             save.Enabled = !run && (dirty || !File.Exists(config));
-            trigger.Enabled = cycle.Enabled = rename.Enabled = newMap.Enabled = test.Enabled = scope.Enabled = !run;
+            trigger.Enabled = cycle.Enabled = rename.Enabled = newMap.Enabled = test.Enabled = scope.Enabled = shortcut.Enabled = !run;
             mode.Enabled = !run && selected.Trigger != "";
             cycle.Text = profile.CycleEnabled ? "循环设置  ·  " + profile.Playable.Count() + " 层" : "循环设置";
             add.Enabled = !run && profile.Layers.Count < 12;
