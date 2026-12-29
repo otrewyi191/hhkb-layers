@@ -12,13 +12,14 @@ namespace HHKB
         readonly Profile profile;
         readonly Layer layer;
         readonly ComboBox mode, kind;
+        readonly CheckBox remember;
         readonly ListBox rules;
         readonly TextBox value;
         readonly Label hint, summary;
         readonly UiButton select, detect, remove, add, accept;
         bool reading;
 
-        internal MatchDialog(Profile profile, Layer layer) : base("应用与网页",602,554)
+        internal MatchDialog(Profile profile, Layer layer) : base("应用与网页",602,layer.Workflowy ? 622 : 554)
         {
             this.profile = profile;
             this.layer = layer;
@@ -50,8 +51,17 @@ namespace HHKB
             kind.SelectedIndexChanged += delegate { value.Clear(); Explain(); };
             hint = Ui.Label(this,"",23,404,554,45,13,false,Ui.Muted);
             Ui.Label(this,"优先级从高到低为网页路径、域名、标题、进程。同分时取列表靠前的层。",23,449,554,30,13,false,Ui.Muted);
-            CancelButton = Ui.Button(this,"取消",372,493,88,37,Close);
-            accept = Ui.Button(this,"确定",473,493,103,37,Save,true);
+            int bottom=493;
+            if (layer.Workflowy)
+            {
+                Ui.Panel(this,Ui.Line,25,487,551,1);
+                remember=SwitchPicker.Check(this,"离开 Chrome 时暂停此层，切回时恢复之前的主层或子层",25,496,552,layer.RememberChrome);
+                Ui.Label(this,"Chrome 的所有窗口和标签页共享状态。只在本次启用期间记忆。",23,524,555,27,13,false,Ui.Muted);
+                remember.CheckedChanged+=delegate { Explain(); };
+                bottom+=68;
+            }
+            CancelButton = Ui.Button(this,"取消",372,bottom,88,37,Close);
+            accept = Ui.Button(this,"确定",473,bottom,103,37,Save,true);
             AcceptButton = accept;
             value.KeyDown += (sender,args) => {
                 if (args.KeyCode == Keys.Enter) { args.SuppressKeyPress = true; AddRule(); }
@@ -63,6 +73,10 @@ namespace HHKB
         {
             summary.Text = new[] { "已保存的条件将保留，但不会参与匹配。", "直达或循环进入后，切出匹配范围时退出。切层组合键始终全局生效。",
                 "按 Esc 暂停本次自动进入。用组合键选中的层优先，切换窗口仍会保留。" }[mode.SelectedIndex];
+            if (remember!=null && remember.Checked)
+                summary.Text = new[] { "手动切层。Chrome 记忆只看进程名，无需添加匹配条件。",
+                    "直达键和循环键仍受匹配条件限制。组合键进入时可记住 Chrome 状态。",
+                    "自动进入的层切回时需重新匹配。组合键进入的层直接恢复。" }[mode.SelectedIndex];
             select.Enabled = kind.SelectedIndex == 0 && !reading;
             hint.ForeColor = Ui.Muted;
             hint.Text = new[] {
@@ -156,10 +170,12 @@ namespace HHKB
             var draft = profile.Copy();
             Layer change = draft.Layers[profile.Layers.IndexOf(layer)];
             change.Mode = (MatchMode)mode.SelectedIndex;
+            if (remember!=null) change.RememberChrome=remember.Checked;
             change.Rules = rules.Items.Cast<WindowRule>().ToList();
             try { draft.Validate(); }
             catch (InvalidDataException e) { Error(e.Message); return; }
             layer.Mode = change.Mode;
+            layer.RememberChrome = change.RememberChrome;
             layer.Rules = change.Rules;
             DialogResult = DialogResult.OK;
         }

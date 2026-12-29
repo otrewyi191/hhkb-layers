@@ -17,7 +17,7 @@ namespace HHKB
         volatile bool stopped;
         volatile WindowContext request;
         volatile Reading result;
-        WindowContext window = WindowContext.Empty, last = WindowContext.Empty;
+        WindowContext window = WindowContext.Empty, last = WindowContext.Empty, pending;
         int checkedAt, requestedAt;
         sealed class Reading
         {
@@ -30,6 +30,10 @@ namespace HHKB
             var rules = profile.Layers.Where(l => l.Maps.Count > 0 && l.Mode != MatchMode.Global).SelectMany(l => l.Rules);
             websites = rules.Any(r => r.Kind == MatchKind.Website);
             titles = rules.Any(r => r.Kind == MatchKind.Title || r.Kind == MatchKind.TitleSegment);
+        }
+        internal static bool Needed(Profile profile)
+        {
+            return profile.Layers.Any(l=>l.Maps.Count>0 && (l.Mode!=MatchMode.Global || l.ChromeMemory));
         }
 
         internal void Start()
@@ -48,15 +52,17 @@ namespace HHKB
             if (window.Handle != handle || unchecked((uint)(now-checkedAt)) >= 55)
             {
                 checkedAt = now;
-                string app = window.Handle == handle ? window.App : Native.ProcessFile(handle);
+                string app = window.Handle == handle && window.App!="" ? window.App : Native.ProcessFile(handle);
                 bool browser = websites && IsBrowser(app);
                 string title = app != "" && (titles || browser) ? Native.Caption(handle) : "";
                 if (Native.GetForegroundWindow() != handle) return WindowContext.Resolving;
-                if (handle != window.Handle || title != window.Title)
+                if (handle != window.Handle || app != window.App || title != window.Title)
                 {
                     window = new WindowContext(app,title,null,handle);
                     requestedAt = now;
                     request = browser ? window : null;
+                    // The foreground process is known before a separate URL rule finishes.
+                    pending = browser ? new WindowContext(app,title,null,handle,true) : null;
                     last = window;
                 }
             }
@@ -64,7 +70,7 @@ namespace HHKB
             // Do not restore/re-enter layers during a page-title change while the URL
             // is still unknown. A missing provider must not block other rules indefinitely.
             if (request != null && (sample == null || sample.Request != window) &&
-                unchecked((uint)(now-requestedAt)) < 750) return WindowContext.Resolving;
+                unchecked((uint)(now-requestedAt)) < 750) return pending;
             if (request == null || sample == null || sample.Request != window ||
                 unchecked((uint)(Environment.TickCount-sample.Tick)) > 1100 || sample.Address == null)
                 return last = window;

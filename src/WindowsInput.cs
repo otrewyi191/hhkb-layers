@@ -141,6 +141,7 @@ namespace HHKB
         volatile bool stop;
         internal volatile string Error;
         internal Layout Active { get { return engine.Current; } }
+        internal Layout ChromeState { get { return engine.ChromeState; } }
         internal int Sequence { get { return engine.Sequence; } }
         int previousButtons;
         bool padOnline;
@@ -149,7 +150,7 @@ namespace HHKB
 
         internal WindowsInput(Profile profile)
         {
-            if (profile.Layers.Any(l => l.Mode != MatchMode.Global && l.Maps.Count > 0))
+            if (ForegroundMonitor.Needed(profile))
                 monitor = new ForegroundMonitor(profile);
             engine = new Engine(profile, Native.Send, monitor == null ? null : new Func<WindowContext>(monitor.Read));
             keyboard = KeyboardHook;
@@ -247,7 +248,7 @@ namespace HHKB
                     {
                         int vk = Marshal.ReadInt32(data);
                         bool up = (flags & 0x80) != 0;
-                        if (up && engine.Current != null && engine.Current.Trigger == vk)
+                        if (up && engine.RefreshBeforeRelease(vk))
                             engine.RefreshContext(Environment.TickCount);
                         if (up ? engine.Up(vk) : engine.Interested(vk) &&
                             engine.Down(vk, HeldModifiers(), Native.GetAsyncKeyState(vk) < 0, Environment.TickCount))

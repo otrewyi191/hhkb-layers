@@ -95,6 +95,11 @@ namespace HHKB
         readonly bool includeBase;
         int activator;
         internal volatile Layout Current;
+        // Separate from the automatic-rule stack. Child layouts already identify
+        // their exact parent, so no key history needs to survive a focus change.
+        internal volatile Layout ChromeState;
+        bool inChrome;
+        int chromeActivator, chromeElapsed;
         internal const int SequenceTimeout = 1500;
         internal volatile int Sequence;
         int sequenceSince;
@@ -180,6 +185,8 @@ namespace HHKB
             prefix = 0;
             pending = null;
             match = saved = null;
+            ChromeState = null;
+            inChrome = false;
             focus = null;
             resolving = false;
             Current = null;
@@ -206,7 +213,13 @@ namespace HHKB
         internal bool Interested(int code)
         {
             return prefix != 0 || prefixes.ContainsKey(code) || modifierTargets.Contains(code) ||
-                automatic.Count != 0 || Current != null || Triggers.Contains(code) || consumed.ContainsKey(code);
+                automatic.Count != 0 || Current != null || ChromeState != null ||
+                Triggers.Contains(code) || consumed.ContainsKey(code);
+        }
+
+        internal bool RefreshBeforeRelease(int code)
+        {
+            return prefix==code || (Current!=null && Current.Trigger==code);
         }
 
         bool Allowed(Layout l)
@@ -218,14 +231,54 @@ namespace HHKB
         {
             if (foreground == null) return; // offline tryout
             var snapshot = foreground();
-            resolving = snapshot == WindowContext.Resolving;
+            resolving = snapshot.Pending;
+            bool crossing = inChrome != snapshot.Chrome;
+            if (crossing && inChrome && Current!=null && Current.Source.ChromeMemory)
+            {
+                ChromeState=Current;
+                chromeActivator=activator;
+                chromeElapsed=unchecked(now-lastUse);
+                // Reset partial keys even when the next app independently matches
+                // the same automatic rule. Its own session starts at the root.
+                Cancel();
+                if (ChromeState.Automatic) Current=match;
+                else match=saved=null;
+            }
+            inChrome=snapshot.Chrome;
             if (resolving)
             {
+                // A manually selected Workflowy layer needs only the process.
+                if (inChrome && ChromeState!=null && ChromeState.ByShortcut) RestoreChrome(now);
                 if (Current==null || !Current.ByShortcut) Sequence=0;
                 return;
             }
-            if (snapshot == focus) return;
+            if (snapshot == focus && !crossing && !(inChrome && ChromeState!=null)) return;
             focus = snapshot;
+            ApplyRules(now);
+            if (inChrome && ChromeState!=null) RestoreChrome(now);
+        }
+
+        void RestoreChrome(int now)
+        {
+            var previous=ChromeState;
+            ChromeState=null;
+            if (previous.Automatic)
+            {
+                // Never force an automatic website layer onto a different site.
+                if (Current!=null && Current.Automatic && Current.Source==previous.Source)
+                    Current=previous;
+                return;
+            }
+            if (!Allowed(previous) || (!previous.Toggle && !consumed.ContainsKey(chromeActivator))) return;
+            Cancel();
+            saved=null;
+            activator=chromeActivator;
+            lastUse=unchecked(now-chromeElapsed);
+            Current=previous;
+        }
+
+        void ApplyRules(int now)
+        {
             Layout next = null;
             int best = 0;
             foreach (var candidate in automatic)
@@ -295,6 +348,8 @@ namespace HHKB
 
         void Enter(Layout next, int code, int now)
         {
+            // Explicitly selecting Workflowy again supersedes a parked copy.
+            if (next!=null && next.Source.Workflowy) ChromeState=null;
             Cancel();
             consumed[code] = null;
             if (next == null) return;
@@ -456,6 +511,7 @@ namespace HHKB
 
         internal bool Up(int code)
         {
+            if (ChromeState!=null && !ChromeState.Toggle && chromeActivator==code) ChromeState=null;
             if (saved != null && !saved.Toggle && savedActivator == code) saved = null;
             if (!consumed.Remove(code)) return false;
             if (code==Sequence && sequenceUsed) Sequence=0;
@@ -471,6 +527,7 @@ namespace HHKB
 
         internal void PadLost()
         {
+            if (ChromeState!=null && chromeActivator>=Key.PadBase) ChromeState=null;
             if (saved != null && savedActivator >= Key.PadBase) saved = null;
             if (activator >= Key.PadBase) Cancel();
             foreach (int code in Triggers)

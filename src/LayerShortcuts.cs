@@ -103,7 +103,8 @@ namespace HHKB
             {
                 copy.Validate();
                 bool modifier = LayerShortcuts.Modifiers.ContainsKey(LayerShortcuts.Prefix(hotkey));
-                note.Text = "组合键全局生效，不依赖窗口识别，不会超时退出。\n" +
+                note.Text = (layer.ChromeMemory ? "在 Chrome 中激活后，切出暂停，切回恢复。\n" :
+                    "组合键全局生效，不依赖窗口识别，不会超时退出。\n") +
                     (modifier ? "组合键会取代应用原来的快捷键，请避开常用操作。" :
                     "单按前置键会在松开时生效，建议选择 Tab 等不常连打的键。");
                 note.ForeColor = Ui.Muted;

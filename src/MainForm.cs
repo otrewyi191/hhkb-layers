@@ -28,7 +28,7 @@ namespace HHKB
         readonly ToolStripItem trayPower;
         readonly System.Windows.Forms.Timer refresh;
         bool syncing, dirty;
-        Layout current;
+        Layout current, chromeState;
         int sequence;
         bool Running { get { return input != null; } }
 
@@ -37,7 +37,7 @@ namespace HHKB
             config = file;
             profile = p;
             selected = profile.Layers[0];
-            Text = "HHKB Layers 1.5";
+            Text = "HHKB Layers 1.6";
             AutoScaleMode = AutoScaleMode.None;
             Font = Ui.Font();
             StartPosition = FormStartPosition.CenterScreen;
@@ -228,10 +228,11 @@ namespace HHKB
             else if (selected.Workflowy && selected.Maps.Any(m=>m.To=="Ctrl+Shift+Backspace"))
                 tip.Text = (selected.Shortcut=="" ? "" : Key.Display(selected.Shortcut)+" 切层。") +
                     selected.Maps.First(m=>m.To=="Ctrl+Shift+Backspace").Caption + " 删除节点及子项。" +
-                    (selected.Children.Count>0 ? Key.Titles[selected.Children[0].Key]+" 进出「"+selected.Children[0].Name+"」子层。" : "")+"Esc 返回上一级。";
+                    (selected.Children.Count>0 ? Key.Titles[selected.Children[0].Key]+" 进出「"+selected.Children[0].Name+"」子层。" : "")+
+                    (selected.ChromeMemory ? "切回 Chrome 恢复原层。" : "Esc 返回上一级。");
             else if (selected.Shortcut != "") tip.Text = "按 " + Key.Display(selected.Shortcut) +
                 " 进入或退出本层。Esc 恢复普通输入。" +
-                (selected.Mode == MatchMode.Automatic ? "此层还启用了自动进入。" : "组合键在所有窗口生效。");
+                (selected.ChromeMemory ? "切回 Chrome 恢复原层。" : selected.Mode == MatchMode.Automatic ? "此层还启用了自动进入。" : "组合键在所有窗口生效。");
             else if (selected.Mode == MatchMode.Automatic)
                 tip.Text = "匹配后自动进入，离开恢复原层。按 Esc 暂停本次匹配，方便打字。";
             else if (selected.Mode == MatchMode.Manual)
@@ -367,7 +368,7 @@ namespace HHKB
         {
             if (input != null) input.Dispose();
             input = null;
-            current = null;
+            current = chromeState = null;
             indicator.Hide();
             UpdateStatus();
         }
@@ -387,10 +388,12 @@ namespace HHKB
                 return;
             }
             Layout active = input.Active;
+            Layout parked = input.ChromeState;
             int first = input.Sequence;
-            if (active != current || first != sequence)
+            if (active != current || first != sequence || parked!=chromeState)
             {
                 current = active;
+                chromeState=parked;
                 sequence = first;
                 if (active != null)
                 {
@@ -405,6 +408,7 @@ namespace HHKB
         {
             bool run = Running;
             if (!run) status.Text = dirty ? "●  已暂停   ·   未保存" : "●  已暂停";
+            else if (current==null && chromeState!=null) status.Text = "●  Chrome 已暂存   " + chromeState.Name;
             else status.Text = current == null ? "●  已启用" : (current.Automatic ? "●  自动进入   " : "●  当前层   ") + current.Name;
             status.ForeColor = run ? Ui.Green : Ui.Muted;
             power.Text = run ? "暂停映射" : "启用映射";

@@ -163,6 +163,9 @@ namespace HHKB
         [XmlAttribute] public bool Toggle;
         [XmlAttribute] public int CycleOrder;
         [XmlAttribute] public bool Workflowy;
+        [XmlAttribute] public bool RememberChrome = true;
+        public bool ShouldSerializeRememberChrome() { return Workflowy; }
+        internal bool ChromeMemory { get { return Workflowy && RememberChrome; } }
         [XmlAttribute] public MatchMode Mode;
         [XmlElement("Match")] public List<WindowRule> Rules = new List<WindowRule>();
         // 1.2 stored a single checkbox. Keep its original manual activation behavior.

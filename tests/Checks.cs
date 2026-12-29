@@ -477,6 +477,7 @@ namespace HHKB
             var old=Profile.Read("obj/Workflowy.xml");
             Check(old.Layers.All(x=>x.Shortcut==""),"old XML remains unchanged");
             old.Layers[0].Shortcut="Tab+W";
+            old.Layers[0].RememberChrome=false;
             var focus=WindowContext.Resolving;
             e=new Engine(old,sent.Add,()=>focus);
             e.Down(tab,false,false,0); Press(e,'W'); e.Up(tab);
@@ -757,6 +758,134 @@ namespace HHKB
             }
             p.IndicatorOpacity=20; Invalid(p.Validate,"unreadable opacity");
         }
+        static void ChromeChecks()
+        {
+            var p=Profile.Read("obj/Portable.xml");
+            var wf=p.Layers[0];
+            var chrome=new WindowContext("chrome.exe","Google Chrome",null,new IntPtr(1));
+            var second=new WindowContext("CHROME.EXE","Other",null,new IntPtr(2));
+            var app=new WindowContext("notepad.exe","Workflowy - Chrome");
+            var edge=new WindowContext("msedge.exe","Google Chrome");
+            var pending=new WindowContext("chrome.exe","",null,new IntPtr(3),true);
+            var focus=chrome;
+            var sent=new List<Stroke>();
+            var e=new Engine(p,sent.Add,()=>focus);
+            Action toggle=()=>{e.Down(9,false,false,1);Press(e,'W');e.Up(9);};
+            Check(wf.ChromeMemory && ForegroundMonitor.Needed(p) &&
+                !p.Layers.Skip(1).Any(l=>l.ChromeMemory),"only Workflowy opts into process memory");
+            Check(Profile.Read("obj/legacy-14.xml").Layers[0].ChromeMemory,"legacy Workflowy profiles inherit memory");
+            e.Expire(0);
+            Check(e.Current==null && e.ChromeState==null,"Chrome alone does not activate Workflowy");
+            toggle();
+            var browse=e.Current;
+            focus=app;
+            Check(!e.Down('X',false,false,2) && !e.Up('X') && sent.Count==0 &&
+                e.Current==null && e.ChromeState==browse,"first key on switch out cannot delete");
+            focus=edge; e.Expire(40000);
+            Check(e.Current==null && e.ChromeState==browse && !e.Down('J',false,false,40001),"keep paused across non-Chrome programs");
+            focus=second;
+            Check(e.Interested('J'),"first key on return checked before timer tick");
+            Press(e,'J');
+            Check(e.Current==browse && e.ChromeState==null && sent.Single().Chord=="Down","restore browsing to any Chrome window");
+            Press(e,'M');
+            var edit=e.Current;
+            focus=chrome;e.Expire(5);
+            Check(e.Current==edit && edit.Parent==browse && e.ChromeState==null,"changing Chrome windows stays in editing");
+            focus=WindowContext.Empty; e.Expire(20);
+            Check(e.Current==null && e.ChromeState==edit,"no foreground suspends editing safely");
+            focus=app; e.Expire(500);
+            Check(!e.Down('J',false,false,501) && !e.Up('J') && !e.Down(27,false,false,502),"J and Escape pass through while suspended");
+            focus=chrome; e.Expire(1000000);Press(e,'J');
+            Check(e.Current==edit && sent.Last().Chord=="Alt+Shift+Down","exact child returns after long pause");
+            Press(e,'M');focus=edge;e.Expire(7);focus=chrome;e.Expire(8);
+            Check(e.Current==browse,"return reflects last mode, not earlier editing");
+            Press(e,'M');Press(e,27);
+            Check(e.Current==browse,"Esc in restored editing exits only child");
+            foreach(int exit in new[]{27,(int)'I',(int)'N',Key.Codes["Slash"],9})
+            {
+                if (e.Current==null) toggle();
+                if (exit==9) toggle(); else Press(e,exit);
+                focus=app;e.Expire(50);focus=chrome;e.Expire(100);
+                Check(e.Current==null && e.ChromeState==null,"explicit exit stays off "+exit);
+            }
+            toggle();Press(e,'G');
+            focus=app;e.Expire(50);focus=chrome;e.Expire(100);Press(e,'J');
+            Check(e.Sequence==0 && sent.Last().Chord=="Down","do not restore unfinished sequences");
+            e.Down('J',false,false,101);
+            int before=sent.Count;
+            focus=app;e.Down('J',false,true,102);focus=chrome;e.Down('J',false,true,103);
+            Check(e.Up('J') && sent.Count==before,"held keys do not replay after a round trip");
+            e.Down(9,false,false,104);
+            focus=app;
+            Check(e.RefreshBeforeRelease(9),"recheck foreground on pending Tab release");
+            e.RefreshContext(105); e.Up(9);
+            Check(sent.Count==before && e.Current==null,"no synthetic tap in another application");
+            focus=pending; e.Expire(200);Press(e,'M');
+            Check(e.Current==edit,"Chrome identified before optional address rules finish");
+            focus=new WindowContext("msedge.exe","",null,new IntPtr(4),true);
+            Check(!e.Down('J',false,false,201) && e.Current==null && e.ChromeState==edit,
+                "suspend before another browser's address is ready");
+            focus=chrome; e.Expire(300);
+            Check(e.Current==edit,"restore across pending address lookup");
+            focus=app;e.Expire(305);e.Reset();focus=chrome;e.Expire(310);
+            Check(e.Current==null && e.ChromeState==null,"pausing discards parked session");
+            e.Down(9,false,false,1);Press(e,'E');e.Up(9);
+            focus=app;e.Expire(10);
+            Check(e.Current.Source==p.Layers[2] && e.ChromeState==null,"non-Workflowy shortcuts keep global behavior");
+            toggle();focus=edge;e.Expire(50);
+            Check(e.Current==browse && e.ChromeState==null,"explicit activation outside Chrome remains usable");
+            focus=chrome;e.Expire(55);Press(e,'M');focus=app;e.Expire(60);toggle();focus=chrome;e.Expire(70);
+            Check(e.Current==browse && e.ChromeState==null,"explicit new Workflowy session replaces old one");
+            for (int i=0;i<100;i++)
+            {
+                focus=app;e.Expire(100+i*2);
+                focus=second;e.Expire(101+i*2);
+            }
+            Check(e.Current==browse && e.ChromeState==null,"many round trips preserve manual selection");
+            Press(e,'M'); focus=app;e.Expire(500);
+            e.Down(9,false,false,501);Press(e,'D');e.Up(9);
+            Check(e.Current.Source==p.Layers[1] && e.ChromeState==edit,"other shortcuts still usable while away");
+            focus=chrome;e.Expire(600);
+            Check(e.Current==edit,"Chrome editing restored despite intervening desktop layer");
+
+            var auto=p.Copy();
+            var code=auto.Layers[2];
+            code.Mode=MatchMode.Automatic;
+            code.Rules.Add(new WindowRule(MatchKind.Application,"notepad.exe"));
+            e=new Engine(auto,sent.Add,()=>focus);
+            toggle();Press(e,'M');focus=app;e.Expire(50);
+            Check(e.Current.Automatic && e.Current.Source==code && e.ChromeState.Child!=null,"another app can use its own rule");
+            focus=chrome;e.Expire(60);
+            Check(e.Current.Child!=null && e.Current.ByShortcut,"Chrome child returns after other automatic layer");
+            auto.Layers[0].Mode=MatchMode.Automatic;
+            var page=new WindowContext("chrome.exe","",WindowRule.ParsePage("workflowy.com"));
+            focus=page;e=new Engine(auto,sent.Add,()=>focus);e.Expire(1);Press(e,'M');
+            focus=app;e.Expire(5);focus=page;e.Expire(7);
+            Check(e.Current.Automatic && e.Current.Child!=null,"automatic child returns on matching website");
+            focus=new WindowContext("msedge.exe","",page.Page);e.Expire(8);
+            Check(e.Current.Automatic && e.Current.Child==null && e.ChromeState.Child!=null,
+                "separately matched browser does not inherit Chrome child");
+            focus=page;e.Expire(9);
+            Check(e.Current.Child!=null && e.ChromeState==null,"restore Chrome child across same automatic rule in other process");
+            focus=app;e.Expire(10);focus=chrome;e.Expire(15);
+            Check(e.Current==null && e.ChromeState==null,"automatic child never forced onto unmatched page");
+            var held=p.Copy(); held.Layers[0].Trigger="Mouse4";
+            e=new Engine(held,sent.Add,()=>focus);e.Down(Key.Mouse1,false,false,0);Press(e,'M');
+            focus=app;e.Expire(10);e.Up(Key.Mouse1);focus=chrome;e.Expire(15);
+            Check(e.Current==null && e.ChromeState==null,"released hold cannot resurrect");
+            using (var dialog=new MatchDialog(p,wf))
+            {
+                Preview(dialog,"chrome-memory");
+                dialog.Show();
+                dialog.Controls.OfType<CheckBox>().Single().Checked=false;
+                dialog.AcceptButton.PerformClick();
+            }
+            p.Save("obj/no-chrome.xml");
+            p=Profile.Read("obj/no-chrome.xml");
+            Check(!p.Layers[0].ChromeMemory && !ForegroundMonitor.Needed(p),"memory disabled in UI and persisted");
+            e=new Engine(p,sent.Add,()=>focus);toggle();Press(e,'M');focus=app;e.Expire(5);
+            Check(e.Current.Child!=null && e.ChromeState==null,"disabled setting retains original global behavior");
+        }
         static void Run()
         {
             var p = Profile.Defaults();
@@ -882,6 +1011,7 @@ namespace HHKB
             ShortcutChecks();
             VimChecks();
             IndicatorChecks();
+            ChromeChecks();
         }
         [STAThread] static int Main(string[] args)
         {
