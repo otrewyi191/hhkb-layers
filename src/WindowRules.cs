@@ -14,17 +14,19 @@ namespace HHKB
         internal readonly IntPtr Handle;
         internal readonly string App, Title;
         internal readonly Uri Page;
+        internal readonly string Tab;
         internal readonly bool Pending;
         internal bool Chrome { get { return String.Equals(App,"chrome.exe",StringComparison.OrdinalIgnoreCase); } }
         internal static readonly WindowContext Empty = new WindowContext("","");
         internal static readonly WindowContext Resolving = new WindowContext("","",pending:true);
-        internal WindowContext(string app, string title, Uri page = null, IntPtr handle = default(IntPtr), bool pending=false)
+        internal WindowContext(string app, string title, Uri page = null, IntPtr handle = default(IntPtr), bool pending=false, string tab=null)
         {
             Handle = handle;
             App = app;
             Title = title;
             Page = page;
             Pending = pending;
+            Tab = tab;
         }
     }
 

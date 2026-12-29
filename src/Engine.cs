@@ -99,7 +99,20 @@ namespace HHKB
         // their exact parent, so no key history needs to survive a focus change.
         internal volatile Layout ChromeState;
         bool inChrome;
-        int chromeActivator, chromeElapsed;
+        sealed class PausedLayer
+        {
+            internal Layout View;
+            internal int Activator, Elapsed, At;
+        }
+        const string Shared="*";
+        const int MaxTabs=128;
+        readonly Dictionary<string,PausedLayer> parked=new Dictionary<string,PausedLayer>();
+        string tab;
+        internal volatile int StoredTabs;
+        internal volatile bool TabUnavailable;
+        Layout waiting;
+        int waitSince, waitKey;
+        IntPtr chromeWindow;
         internal const int SequenceTimeout = 1500;
         internal volatile int Sequence;
         int sequenceSince;
@@ -186,6 +199,11 @@ namespace HHKB
             pending = null;
             match = saved = null;
             ChromeState = null;
+            parked.Clear();
+            StoredTabs=0;
+            TabUnavailable=false;
+            tab=null;
+            waiting=null;
             inChrome = false;
             focus = null;
             resolving = false;
@@ -213,7 +231,7 @@ namespace HHKB
         internal bool Interested(int code)
         {
             return prefix != 0 || prefixes.ContainsKey(code) || modifierTargets.Contains(code) ||
-                automatic.Count != 0 || Current != null || ChromeState != null ||
+                automatic.Count != 0 || Current != null || parked.Count!=0 || waiting!=null ||
                 Triggers.Contains(code) || consumed.ContainsKey(code);
         }
 
@@ -224,7 +242,36 @@ namespace HHKB
 
         bool Allowed(Layout l)
         {
+            if (NeedsTab(l)) return false;
             return l.ByShortcut || foreground == null || l.Source.Mode == MatchMode.Global || l.Source.MatchScore(focus) > 0;
+        }
+
+        bool NeedsTab(Layout l) { return inChrome && tab==null && l.Source.TabMemory; }
+
+        void Forget(string id)
+        {
+            if (id==null || !parked.Remove(id)) return;
+            if (id==Shared) ChromeState=null;
+            else StoredTabs--;
+        }
+
+        void Park(string id,int now)
+        {
+            if (id!=null)
+            {
+                Forget(id);
+                if (id!=Shared && StoredTabs>=MaxTabs)
+                    Forget(parked.Where(x=>x.Key!=Shared).OrderByDescending(x=>unchecked((uint)(now-x.Value.At))).First().Key);
+                parked.Add(id,new PausedLayer { View=Current, Activator=activator,
+                    Elapsed=unchecked(now-lastUse), At=now });
+                if (id==Shared) ChromeState=Current;
+                else StoredTabs++;
+            }
+            // Sequences, delayed taps and repeating keys belong to the old tab.
+            bool automaticEntry=Current.Automatic;
+            Cancel();
+            if (automaticEntry) Current=match;
+            else match=saved=null;
         }
 
         internal void RefreshContext(int now)
@@ -233,35 +280,52 @@ namespace HHKB
             var snapshot = foreground();
             resolving = snapshot.Pending;
             bool crossing = inChrome != snapshot.Chrome;
-            if (crossing && inChrome && Current!=null && Current.Source.ChromeMemory)
+            string nextTab=snapshot.Chrome ? snapshot.Tab : null;
+            bool tabChanged=tab!=nextTab;
+            if (snapshot.Handle!=chromeWindow || !snapshot.Chrome) waiting=null;
+            if (waiting!=null && unchecked((uint)(now-waitSince))>=1000)
             {
-                ChromeState=Current;
-                chromeActivator=activator;
-                chromeElapsed=unchecked(now-lastUse);
-                // Reset partial keys even when the next app independently matches
-                // the same automatic rule. Its own session starts at the root.
+                waiting=null;
+                TabUnavailable=true;
+            }
+            if (snapshot.Handle!=chromeWindow || !snapshot.Chrome || nextTab!=null) TabUnavailable=false;
+            if (inChrome && Current!=null && Current.Source.ChromeMemory)
+            {
+                if (Current.Source.TabMemory && (crossing || tabChanged)) Park(tab,now);
+                else if (crossing) Park(Shared,now);
+            }
+            else if (crossing && snapshot.Chrome && Current!=null && Current.Source.TabMemory && !Current.Automatic)
                 Cancel();
-                if (ChromeState.Automatic) Current=match;
-                else match=saved=null;
-            }
             inChrome=snapshot.Chrome;
-            if (resolving)
+            chromeWindow=snapshot.Handle;
+            tab=nextTab;
+            if (snapshot==focus && !crossing && !tabChanged && waiting==null) return;
+            if (!resolving)
             {
-                // A manually selected Workflowy layer needs only the process.
-                if (inChrome && ChromeState!=null && ChromeState.ByShortcut) RestoreChrome(now);
-                if (Current==null || !Current.ByShortcut) Sequence=0;
-                return;
+                focus=snapshot;
+                ApplyRules(now);
             }
-            if (snapshot == focus && !crossing && !(inChrome && ChromeState!=null)) return;
-            focus = snapshot;
-            ApplyRules(now);
-            if (inChrome && ChromeState!=null) RestoreChrome(now);
+            else if (Current==null || !Current.ByShortcut) Sequence=0;
+            if (!inChrome) return;
+            if (tab!=null && parked.ContainsKey(tab)) RestoreChrome(tab,now);
+            else if (ChromeState!=null && (crossing || !resolving)) RestoreChrome(Shared,now);
+            if (tab!=null && waiting!=null)
+            {
+                var target=waiting;
+                waiting=null;
+                bool off=Current!=null && Current.Source==target.Source;
+                Cancel();
+                saved=null;
+                if (!off) { Current=target; activator=waitKey; lastUse=now; }
+            }
         }
 
-        void RestoreChrome(int now)
+        void RestoreChrome(string id,int now)
         {
-            var previous=ChromeState;
-            ChromeState=null;
+            var state=parked[id];
+            var previous=state.View;
+            if (resolving && !previous.ByShortcut) return;
+            Forget(id);
             if (previous.Automatic)
             {
                 // Never force an automatic website layer onto a different site.
@@ -269,11 +333,11 @@ namespace HHKB
                     Current=previous;
                 return;
             }
-            if (!Allowed(previous) || (!previous.Toggle && !consumed.ContainsKey(chromeActivator))) return;
-            Cancel();
+            if (!Allowed(previous) || (!previous.Toggle && !consumed.ContainsKey(state.Activator))) return;
+            Cancel(keepHeldPrefix:true);
             saved=null;
-            activator=chromeActivator;
-            lastUse=unchecked(now-chromeElapsed);
+            activator=state.Activator;
+            lastUse=unchecked(now-state.Elapsed);
             Current=previous;
         }
 
@@ -283,6 +347,7 @@ namespace HHKB
             int best = 0;
             foreach (var candidate in automatic)
             {
+                if (NeedsTab(candidate)) continue;
                 int score = candidate.Source.MatchScore(focus);
                 if (score <= best) continue;
                 best = score;
@@ -348,8 +413,9 @@ namespace HHKB
 
         void Enter(Layout next, int code, int now)
         {
-            // Explicitly selecting Workflowy again supersedes a parked copy.
-            if (next!=null && next.Source.Workflowy) ChromeState=null;
+            if (next!=null && next.Source.ChromeMemory)
+                Forget(next.Source.TabMemory ? tab : Shared);
+            waiting=null;
             Cancel();
             consumed[code] = null;
             if (next == null) return;
@@ -394,7 +460,14 @@ namespace HHKB
             {
                 bool off = Current != null && Current.Source == target.Source;
                 saved = null;
-                Enter(off ? null : target,code,now);
+                if (NeedsTab(target))
+                {
+                    // When Chrome has just become foreground, a tab may still be
+                    // resolving. Never bind an input layer to an unknown tab.
+                    Enter(null,code,now);
+                    waiting=target; waitSince=now; waitKey=code;
+                }
+                else Enter(off ? null : target,code,now);
                 // Enter clears the deferred tap. Keep a held prefix available for another
                 // intentional press, but never turn a keyboard repeat into another toggle.
                 if (plain) prefix = start;
@@ -425,6 +498,7 @@ namespace HHKB
                 }
                 return true;
             }
+            if (waiting!=null) waiting=null;
             if (Current != null)
             {
                 tap = false;
@@ -511,7 +585,8 @@ namespace HHKB
 
         internal bool Up(int code)
         {
-            if (ChromeState!=null && !ChromeState.Toggle && chromeActivator==code) ChromeState=null;
+            if (Triggers.Contains(code) && parked.Count>0)
+                foreach (var id in parked.Where(x=>!x.Value.View.Toggle && x.Value.Activator==code).Select(x=>x.Key).ToArray()) Forget(id);
             if (saved != null && !saved.Toggle && savedActivator == code) saved = null;
             if (!consumed.Remove(code)) return false;
             if (code==Sequence && sequenceUsed) Sequence=0;
@@ -527,7 +602,7 @@ namespace HHKB
 
         internal void PadLost()
         {
-            if (ChromeState!=null && chromeActivator>=Key.PadBase) ChromeState=null;
+            foreach (var id in parked.Where(x=>x.Value.Activator>=Key.PadBase).Select(x=>x.Key).ToArray()) Forget(id);
             if (saved != null && savedActivator >= Key.PadBase) saved = null;
             if (activator >= Key.PadBase) Cancel();
             foreach (int code in Triggers)

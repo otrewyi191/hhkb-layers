@@ -163,9 +163,17 @@ namespace HHKB
         [XmlAttribute] public bool Toggle;
         [XmlAttribute] public int CycleOrder;
         [XmlAttribute] public bool Workflowy;
-        [XmlAttribute] public bool RememberChrome = true;
-        public bool ShouldSerializeRememberChrome() { return Workflowy; }
-        internal bool ChromeMemory { get { return Workflowy && RememberChrome; } }
+        bool? rememberChrome;
+        [XmlAttribute] public bool RememberChrome
+        {
+            get { return rememberChrome ?? Workflowy; }
+            set { rememberChrome=value; }
+        }
+        public bool ShouldSerializeRememberChrome() { return Workflowy || RememberChrome; }
+        [XmlAttribute] public bool PerChromeTab = true;
+        public bool ShouldSerializePerChromeTab() { return RememberChrome; }
+        internal bool ChromeMemory { get { return RememberChrome; } }
+        internal bool TabMemory { get { return ChromeMemory && PerChromeTab; } }
         [XmlAttribute] public MatchMode Mode;
         [XmlElement("Match")] public List<WindowRule> Rules = new List<WindowRule>();
         // 1.2 stored a single checkbox. Keep its original manual activation behavior.

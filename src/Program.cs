@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("HHKB Layers")]
 [assembly: AssemblyDescription("Portable keyboard layers for Windows")]
-[assembly: AssemblyVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.7.0.0")]
 
 namespace HHKB
 {
@@ -21,7 +21,7 @@ namespace HHKB
             {
                 if (!first)
                 {
-                    MessageBox.Show("HHKB Layers 正在运行。如需打开新版，请先右键托盘中的旧版图标并选择「退出」，再打开 1.6。","HHKB Layers 1.6");
+                    MessageBox.Show("HHKB Layers 正在运行。如需打开新版，请先右键托盘中的旧版图标并选择「退出」，再打开 1.7。","HHKB Layers 1.7");
                     return;
                 }
                 Application.EnableVisualStyles();

@@ -142,6 +142,8 @@ namespace HHKB
         internal volatile string Error;
         internal Layout Active { get { return engine.Current; } }
         internal Layout ChromeState { get { return engine.ChromeState; } }
+        internal int StoredTabs { get { return engine.StoredTabs; } }
+        internal bool TabUnavailable { get { return engine.TabUnavailable; } }
         internal int Sequence { get { return engine.Sequence; } }
         int previousButtons;
         bool padOnline;
@@ -253,6 +255,7 @@ namespace HHKB
                         if (up ? engine.Up(vk) : engine.Interested(vk) &&
                             engine.Down(vk, HeldModifiers(), Native.GetAsyncKeyState(vk) < 0, Environment.TickCount))
                             return new IntPtr(1);
+                        if (!up && monitor!=null) monitor.TabSwitchKey(vk);
                     }
                 }
                 catch (Exception e) { Fail(e); }

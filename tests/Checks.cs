@@ -281,8 +281,8 @@ namespace HHKB
         {
             var normal = new WindowContext("Explorer.exe","Home");
             var code = new WindowContext("Code.exe","Editor");
-            var page = new WindowContext("chrome.exe","Work",WindowRule.ParsePage("https://app.workflowy.com/list/1?ignored=1#abc"));
-            var otherTab = new WindowContext("chrome.exe","Work",WindowRule.ParsePage("https://notworkflowy.com/list/1"));
+            var page = new WindowContext("chrome.exe","Work",WindowRule.ParsePage("https://app.workflowy.com/list/1?ignored=1#abc"),tab:"site-a");
+            var otherTab = new WindowContext("chrome.exe","Work",WindowRule.ParsePage("https://notworkflowy.com/list/1"),tab:"site-b");
             var domain = new WindowRule(MatchKind.Website,"Workflowy.com");
             var path = new WindowRule(MatchKind.Website,"https://app.workflowy.com/list/?secret=test");
             Check(path.Value=="app.workflowy.com/list" && path.Score(page)>domain.Score(page) && domain.Score(page)>0,
@@ -337,7 +337,7 @@ namespace HHKB
             engine.Expire(110005);
             Press(engine,27);
             focus=WindowContext.Resolving; engine.Expire(111000);
-            focus=new WindowContext("chrome.exe","Updated title",page.Page);
+            focus=new WindowContext("chrome.exe","Updated title",page.Page,tab:"site-a");
             engine.Expire(120000);
             Check(engine.Current==null && !engine.Down('A',false,false,120001),"Esc persists while same rule matches");
             focus=normal; engine.Expire(121000);
@@ -763,6 +763,7 @@ namespace HHKB
             var p=Profile.Read("obj/Portable.xml");
             var wf=p.Layers[0];
             var chrome=new WindowContext("chrome.exe","Google Chrome",null,new IntPtr(1));
+            wf.PerChromeTab=false; // Exercise the optional 1.6 shared-window behavior.
             var second=new WindowContext("CHROME.EXE","Other",null,new IntPtr(2));
             var app=new WindowContext("notepad.exe","Workflowy - Chrome");
             var edge=new WindowContext("msedge.exe","Google Chrome");
@@ -886,6 +887,111 @@ namespace HHKB
             e=new Engine(p,sent.Add,()=>focus);toggle();Press(e,'M');focus=app;e.Expire(5);
             Check(e.Current.Child!=null && e.ChromeState==null,"disabled setting retains original global behavior");
         }
+        static void TabChecks()
+        {
+            var p=Profile.Read("obj/Portable.xml");
+            var wf=p.Layers[0];
+            var handle=new IntPtr(42);
+            var page=WindowRule.ParsePage("https://workflowy.com/");
+            var a=new WindowContext("chrome.exe","Same",page,handle,tab:"42:100");
+            var b=new WindowContext("chrome.exe","Same",page,handle,tab:"42:101");
+            var c=new WindowContext("chrome.exe","Same",page,handle,tab:"42:102");
+            var unknown=new WindowContext("chrome.exe","Same",page,handle);
+            var app=new WindowContext("notepad.exe","Same");
+            var focus=a;
+            var sent=new List<Stroke>();
+            var e=new Engine(p,sent.Add,()=>focus);
+            Action<char> activate=key=>{e.Down(9,false,false,1);Press(e,key);e.Up(9);};
+            Action<WindowContext> select=w=>{focus=w;e.Expire(100);};
+            Check(wf.TabMemory && !p.Layers.Skip(1).Any(l=>l.TabMemory),"Workflowy shipped with per-tab memory");
+            Check(Profile.Read("obj/legacy-14.xml").Layers[0].TabMemory,"migrate earlier Workflowy settings");
+            activate('W');Press(e,'M');var edit=e.Current;
+            focus=b;
+            Check(!e.Down('X',false,false,10) && !e.Up('X') && sent.Count==0 && e.Current==null &&
+                e.StoredTabs==1,"identical titles and URLs do not share X");
+            activate('W');var browse=e.Current;
+            select(c);
+            Check(e.Current==null && e.StoredTabs==2 && e.Interested('J'),"two parked tabs, third plain");
+            focus=a;Press(e,'J');
+            Check(e.Current==edit && sent.Last().Chord=="Alt+Shift+Down","restore exact edit sublayer on first key");
+            select(app);select(b);Press(e,'J');
+            Check(e.Current==browse && sent.Last().Chord=="Down","restore other tab after desktop switch");
+            select(new WindowContext("chrome.exe","changed",null,handle,tab:b.Tab));
+            Check(e.Current==browse,"title and URL changes do not change a tab's identity");
+            select(new WindowContext("chrome.exe","Same",page,new IntPtr(99),tab:"99:100"));
+            Check(e.Current==null,"different Chrome window is separate");
+            select(a); Press(e,'I');select(b);select(a);
+            Check(e.Current==null && e.StoredTabs==1,"exit editing clears that tab only");
+            select(b);Press(e,'G');select(c);select(b);Press(e,'J');
+            Check(e.Sequence==0 && sent.Last().Chord=="Down","don't replay pending two-key commands");
+            Press(e,27);select(c);select(b);
+            Check(e.Current==null && e.StoredTabs==0,"Escape stays off on return");
+            activate('W');Press(e,'M');select(unknown);
+            Check(e.Current==null && e.StoredTabs==1 && !e.Down('J',false,false,10),"inaccessible tab suspends immediately");
+            select(new WindowContext("chrome.exe","",null,handle,true,b.Tab));
+            Check(e.Current==edit,"manual tab restore independent of pending URL");
+            select(unknown);select(a);
+            Check(e.Current==null,"unknown cannot redirect the last state to a different tab");
+            select(b);activate('W');select(a);select(b);
+            Check(e.Current==null && e.StoredTabs==0,"toggle off without restoring stale editor");
+            select(unknown);activate('W');
+            Check(e.Current==null,"do not enable mappings on an unknown tab");
+            select(c);
+            Check(e.Current==browse,"quick Tab+W on first Chrome focus waits for identity");
+            select(unknown);activate('W');e.Expire(1500);
+            Check(e.TabUnavailable && e.Current==null,"tab not found feedback");
+            select(a);
+            Check(e.Current==null && !e.TabUnavailable,"unresolved activation times out");
+            select(unknown);activate('W');select(app);select(a);
+            Check(e.Current==null,"pending shortcut cannot follow across applications");
+            select(c);e.Down('J',false,false,1);int before=sent.Count;
+            select(b);select(c);e.Down('J',false,true,2);
+            Check(e.Up('J') && sent.Count==before,"typematic repeats are never restored");
+            select(a);e.Reset();select(c);
+            Check(e.StoredTabs==0 && e.Current==null,"reset clears every tab");
+            activate('E');select(b);select(app);
+            Check(e.Current.Source==p.Layers[2],"ordinary layers still global");
+            e.Reset();
+            using (var dialog=new MatchDialog(p,wf)) Preview(dialog,"chrome-tabs");
+            var user=p.Copy();
+            var flow=user.Layers[2];flow.Name="Flowcore";
+            using (var dialog=new MatchDialog(user,flow))
+            {
+                dialog.StartPosition=FormStartPosition.Manual;dialog.Location=new Point(-30000,-30000);
+                dialog.Opacity=0;dialog.Show();
+                dialog.Controls.OfType<CheckBox>().Single().Checked=true;
+                dialog.AcceptButton.PerformClick();
+            }
+            user.Save("obj/custom-tabs.xml");
+            user=Profile.Read("obj/custom-tabs.xml");
+            Check(user.Layers[2].TabMemory,"enable tab memory for a custom layer in UI");
+            e=new Engine(user,sent.Add,()=>focus);
+            select(a);activate('W');Press(e,'M');select(b);activate('E');select(c);
+            Check(e.Current==null && e.StoredTabs==2,"independent stored Workflowy and Flowcore layers");
+            select(a);Check(e.Current.Child!=null && e.Current.Source.Workflowy,"restore Workflowy");
+            select(b);Check(e.Current.Name=="Flowcore","restore custom layer");
+            select(app);e.Reset();
+            var held=p.Copy();held.Layers[0].Trigger="Mouse4";
+            e=new Engine(held,sent.Add,()=>focus);select(a);e.Down(Key.Mouse1,false,false,1);Press(e,'M');
+            select(b);e.Up(Key.Mouse1);select(a);
+            Check(e.Current==null && e.StoredTabs==0,"released hold cannot return on tab switch");
+            var auto=p.Copy();auto.Layers[0].Mode=MatchMode.Automatic;
+            e=new Engine(auto,sent.Add,()=>focus);select(a);Press(e,'M');select(b);
+            Check(e.Current.Automatic && e.Current.Child==null,"another matching tab gets its own automatic root");
+            select(a);Check(e.Current.Child!=null,"automatic sublayer restored to original matching tab");
+            select(b);select(new WindowContext("chrome.exe","Same",null,handle,tab:a.Tab));
+            Check(e.Current==null,"automatic state still requires a matching site");
+            e=new Engine(p,sent.Add,()=>focus);
+            for (int i=0;i<136;i++)
+            {
+                focus=new WindowContext("chrome.exe","Same",page,handle,tab:"tab"+i);
+                e.Expire(100+i);
+                activate('W');
+            }
+            select(app);
+            Check(e.StoredTabs==128,"session cache has a bounded size");
+        }
+
         static void Run()
         {
             var p = Profile.Defaults();
@@ -1012,6 +1118,7 @@ namespace HHKB
             VimChecks();
             IndicatorChecks();
             ChromeChecks();
+            TabChecks();
         }
         [STAThread] static int Main(string[] args)
         {

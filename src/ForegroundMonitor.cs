@@ -14,6 +14,7 @@ namespace HHKB
         };
         internal static bool IsBrowser(string app) { return browsers.Contains(app,StringComparer.OrdinalIgnoreCase); }
         readonly bool websites, titles;
+        readonly ChromeTabMonitor tabs;
         volatile bool stopped;
         volatile WindowContext request;
         volatile Reading result;
@@ -27,6 +28,7 @@ namespace HHKB
         }
         internal ForegroundMonitor(Profile profile)
         {
+            if (profile.Layers.Any(l=>l.Maps.Count>0 && l.TabMemory)) tabs=new ChromeTabMonitor();
             var rules = profile.Layers.Where(l => l.Maps.Count > 0 && l.Mode != MatchMode.Global).SelectMany(l => l.Rules);
             websites = rules.Any(r => r.Kind == MatchKind.Website);
             titles = rules.Any(r => r.Kind == MatchKind.Title || r.Kind == MatchKind.TitleSegment);
@@ -38,12 +40,25 @@ namespace HHKB
 
         internal void Start()
         {
+            if (tabs!=null) tabs.Start();
             if (!websites) return;
             var worker = new Thread(ObserveAddress) { IsBackground = true, Name = "HHKB address bar" };
             worker.SetApartmentState(ApartmentState.MTA);
             worker.Start();
         }
-        public void Dispose() { stopped = true; request = null; result = null; }
+        public void Dispose()
+        {
+            stopped=true; request=null; result=null;
+            if (tabs!=null) tabs.Dispose();
+        }
+
+        internal void TabSwitchKey(int code)
+        {
+            if (tabs!=null && window.Chrome &&
+                (code==9 || code==33 || code==34 || code=='T' || code=='W' || code=='N' ||
+                (code>='1' && code<='9')) && Native.GetAsyncKeyState(0x11)<0)
+                tabs.Switching();
+        }
 
         internal WindowContext Read()
         {
@@ -58,13 +73,14 @@ namespace HHKB
                 if (Native.GetForegroundWindow() != handle) return WindowContext.Resolving;
                 if (handle != window.Handle || app != window.App || title != window.Title)
                 {
-                    window = new WindowContext(app,title,null,handle);
-                    requestedAt = now;
-                    request = browser ? window : null;
-                    // The foreground process is known before a separate URL rule finishes.
-                    pending = browser ? new WindowContext(app,title,null,handle,true) : null;
-                    last = window;
+                    SetWindow(new WindowContext(app,title,null,handle),now,browser);
                 }
+            }
+            if (tabs!=null)
+            {
+                string tab=tabs.Read(window.Chrome ? handle : IntPtr.Zero);
+                if (tab!=window.Tab)
+                    SetWindow(new WindowContext(window.App,window.Title,null,handle,false,tab),now,websites && window.Chrome);
             }
             var sample = result;
             // Do not restore/re-enter layers during a page-title change while the URL
@@ -75,8 +91,16 @@ namespace HHKB
                 unchecked((uint)(Environment.TickCount-sample.Tick)) > 1100 || sample.Address == null)
                 return last = window;
             if (last.Handle != window.Handle || last.Page != sample.Address)
-                last = new WindowContext(window.App,window.Title,sample.Address,window.Handle);
+                last = new WindowContext(window.App,window.Title,sample.Address,window.Handle,false,window.Tab);
             return last;
+        }
+
+        void SetWindow(WindowContext next,int now,bool browser)
+        {
+            window=last=next;
+            requestedAt=now;
+            request=browser ? next : null;
+            pending=browser ? new WindowContext(next.App,next.Title,null,next.Handle,true,next.Tab) : null;
         }
 
         void ObserveAddress()
