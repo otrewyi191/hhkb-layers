@@ -16,7 +16,7 @@ namespace HHKB
         Layer selected;
         WindowsInput input;
         readonly Label heading, status, tip, total, help;
-        readonly UiButton scope, shortcut;
+        readonly UiButton scope, shortcut, vim, hints, children;
         readonly UiButton power, save, add, rename, remove, newMap, test, cycle;
         readonly Panel sidebar, maps;
         readonly ComboBox trigger, mode;
@@ -29,6 +29,7 @@ namespace HHKB
         readonly System.Windows.Forms.Timer refresh;
         bool syncing, dirty;
         Layout current;
+        int sequence;
         bool Running { get { return input != null; } }
 
         internal MainForm(Profile p, string file, bool preview = false)
@@ -36,7 +37,7 @@ namespace HHKB
             config = file;
             profile = p;
             selected = profile.Layers[0];
-            Text = "HHKB Layers 1.4";
+            Text = "HHKB Layers 1.5";
             AutoScaleMode = AutoScaleMode.None;
             Font = Ui.Font();
             StartPosition = FormStartPosition.CenterScreen;
@@ -66,10 +67,10 @@ namespace HHKB
             sidebar.AutoScroll = true;
             cycle = Ui.Button(bar,"循环设置",18,315,158,35,EditCycle,true);
             test = Ui.Button(bar,"试按键盘",18,360,158,35,Tryout,false,true);
-            Ui.Panel(bar,Ui.Line,20,407,156,1);
-            help = Ui.Label(bar,"",18,417,164,60,13,false,Ui.Muted);
+            hints = Ui.Button(bar,"浮窗设置",18,404,158,35,EditIndicator,false,true);
+            help = Ui.Label(bar,"",18,448,164,38,13,false,Ui.Muted);
             help.TextAlign = ContentAlignment.TopLeft;
-            Ui.Label(bar,"Esc  退出当前层",18,480,168,23,13,true,Ui.Green);
+            Ui.Label(bar,"Esc  退出当前层",18,482,168,23,13,true,Ui.Green);
             Ui.Button(bar,"最小化到托盘",18,511,158,34,ToTray,false,true);
 
             heading = Ui.Label(this,"",219,84,161,40,21,true);
@@ -89,8 +90,10 @@ namespace HHKB
             tip = Ui.Label(this,"",219,170,675,30,13,false,Ui.Muted);
             board = new KeyboardView { Bounds = Ui.Box(219,207,676,184), Pick = Edit, Hint = Hint };
             Controls.Add(board);
-            total = Ui.Label(this,"",219,402,230,31,15,true);
-            Ui.Label(this,"点击键帽或下方映射进行编辑",458,403,325,30,13,false,Ui.Muted).TextAlign = ContentAlignment.MiddleRight;
+            total = Ui.Label(this,"",219,402,138,31,15,true);
+            children = Ui.Button(this,"子层设置",360,401,93,33,()=>EditChild(null),false,true);
+            vim = Ui.Button(this,"套用 Vim",462,401,93,33,ApplyVim,false,true);
+            Ui.Label(this,"点击键帽或下方映射进行编辑",564,403,219,30,13,false,Ui.Muted).TextAlign = ContentAlignment.MiddleRight;
             newMap = Ui.Button(this,"＋ 添加映射",790,401,107,33, () => Edit(null));
             Ui.Panel(this,Ui.Line,220,440,675,1);
             maps = Ui.Panel(this,Ui.White,219,450,680,165);
@@ -140,6 +143,7 @@ namespace HHKB
         {
             syncing = true;
             heading.Text = selected.Name;
+            vim.Visible = selected.Workflowy;
             shortcut.Text = selected.Shortcut == "" ? "＋ 切层组合键" : "组合键   " + Key.Display(selected.Shortcut);
             scope.Text = selected.Mode == MatchMode.Global ? "应用与网页" : "应用与网页  ·  " + selected.Rules.Count;
             trigger.SelectedIndex = Array.IndexOf(SwitchPicker.Keys,selected.Trigger);
@@ -177,7 +181,7 @@ namespace HHKB
             for (int i = 0; i < selected.Maps.Count; i++)
             {
                 Binding b = selected.Maps[i];
-                var btn = Ui.Button(maps, Key.Titles[b.Key] + "  " + Key.Display(b.To),
+                var btn = Ui.Button(maps, b.Caption + "  " + Key.Display(b.To),
                     i%2*337, i/2*33,320,30,() => Edit(b.Key));
                 btn.Map = b;
                 btn.Workflowy = selected.Workflowy;
@@ -212,11 +216,19 @@ namespace HHKB
         void Hint(string key)
         {
             Binding b = selected.Maps.FirstOrDefault(x => x.Key == key);
+            var child=selected.Children.FirstOrDefault(c=>c.Key==key);
             if (key == "Fn") tip.Text = "Fn 由键盘固件处理。若单按没有键码，Windows 无法将它用作触发键。";
             else if (key == "Esc") tip.Text = "Esc 用于退出当前层。没有激活层时，Esc 保持原功能。";
             else if (key == "Delete" && b == null) tip.Text = "若已把 Delete 拨成退格，请从「添加映射」中选择 Backspace。";
-            else if (b != null) tip.Text = Key.Titles[key] + "    →    " + Key.Display(b.To) + "     " + Key.Describe(b.To,selected.Workflowy);
+            else if (b != null) tip.Text = b.Caption + "    →    " + Key.Display(b.To) + "     " + b.Description(selected.Workflowy);
+            else if (child!=null) tip.Text=Key.Titles[key]+" 进入「"+child.Name+"」子层，再按一次或按 Esc 返回。点击此键设置子层。";
+            else if (key!=null && selected.Maps.Any(m=>m.First==key))
+                tip.Text = String.Join("    ",selected.Maps.Where(m=>m.First==key).Select(m=>m.Caption+"  "+m.Description(selected.Workflowy)));
             else if (selected.Maps.Count == 0) tip.Text = "此层还没有映射，启用时会跳过。";
+            else if (selected.Workflowy && selected.Maps.Any(m=>m.To=="Ctrl+Shift+Backspace"))
+                tip.Text = (selected.Shortcut=="" ? "" : Key.Display(selected.Shortcut)+" 切层。") +
+                    selected.Maps.First(m=>m.To=="Ctrl+Shift+Backspace").Caption + " 删除节点及子项。" +
+                    (selected.Children.Count>0 ? Key.Titles[selected.Children[0].Key]+" 进出「"+selected.Children[0].Name+"」子层。" : "")+"Esc 返回上一级。";
             else if (selected.Shortcut != "") tip.Text = "按 " + Key.Display(selected.Shortcut) +
                 " 进入或退出本层。Esc 恢复普通输入。" +
                 (selected.Mode == MatchMode.Automatic ? "此层还启用了自动进入。" : "组合键在所有窗口生效。");
@@ -251,6 +263,36 @@ namespace HHKB
             using (var dialog = new CycleDialog(profile))
                 if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
         }
+        void EditIndicator()
+        {
+            using (var dialog = new IndicatorDialog(profile,selected))
+                if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
+        }
+        void EditChild(string key)
+        {
+            if (!selected.Maps.Any(b=>b.First!=""))
+            {
+                MessageBox.Show(this,"请先点击「添加映射」，为双键选择第一键和第二键。再到这里将同一第一键的操作设为子层。","子层设置");
+                return;
+            }
+            using (var dialog=new SubLayerDialog(profile,selected,key))
+                if (dialog.ShowDialog(this)==DialogResult.OK) Changed();
+        }
+        void ApplyVim()
+        {
+            var draft=profile.Copy();
+            var layer=draft.Layers[profile.Layers.IndexOf(selected)];
+            var preset=Profile.WorkflowyVimLayer();
+            layer.Maps=preset.Maps;
+            layer.Children=preset.Children;
+            try { draft.Validate(); }
+            catch (InvalidDataException e) { Warn("无法套用 Vim",e.Message); return; }
+            if (MessageBox.Show(this,"用 Vim 预设替换「"+selected.Name+"」的全部层内映射？切层组合键和应用条件会保留。\n\nX 将删除当前节点及子项。若有多选，可能同时删除多项。",
+                "套用 Workflowy · Vim",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+            selected.Maps=layer.Maps;
+            selected.Children=layer.Children;
+            Changed();
+        }
         void EditRules()
         {
             using (var dialog = new MatchDialog(profile,selected))
@@ -283,6 +325,7 @@ namespace HHKB
         void Edit(string key)
         {
             if (Running) { tip.Text = "请先暂停映射，再编辑按键。"; return; }
+            if (key!=null && selected.Maps.Any(b=>b.First==key)) { EditChild(key); return; }
             using (var dialog = new MappingDialog(profile, selected, key))
                 if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
             Hint(null);
@@ -344,12 +387,14 @@ namespace HHKB
                 return;
             }
             Layout active = input.Active;
-            if (active != current)
+            int first = input.Sequence;
+            if (active != current || first != sequence)
             {
                 current = active;
-                if (active != null && (active.Position > 0 || active.Automatic || active.ByShortcut))
+                sequence = first;
+                if (active != null)
                 {
-                    if (profile.ShowIndicator) indicator.Display(active,profile.Playable.Count());
+                    if (profile.ShowIndicator) indicator.Display(active,profile,first);
                     if (selected != active.Source) { selected = active.Source; Bind(); return; }
                 }
                 else indicator.Hide();
@@ -367,13 +412,13 @@ namespace HHKB
             tray.Text = "HHKB Layers    " + status.Text;
             tray.Icon = !run ? pausedIcon : current == null ? readyIcon : activeIcon;
             save.Enabled = !run && (dirty || !File.Exists(config));
-            trigger.Enabled = cycle.Enabled = rename.Enabled = newMap.Enabled = test.Enabled = scope.Enabled = shortcut.Enabled = !run;
+            trigger.Enabled = cycle.Enabled = rename.Enabled = newMap.Enabled = test.Enabled = scope.Enabled = shortcut.Enabled = vim.Enabled = hints.Enabled = children.Enabled = !run;
             mode.Enabled = !run && selected.Trigger != "";
             cycle.Text = profile.CycleEnabled ? "循环设置  ·  " + profile.Playable.Count() + " 层" : "循环设置";
             add.Enabled = !run && profile.Layers.Count < 12;
             remove.Enabled = !run && profile.Layers.Count > 1;
-            help.Text = run ? "暂停后可编辑映射。\n双击托盘图标打开设置。\n关闭窗口即退出。" :
-                "启用时会保存配置。\n映射对所有键盘生效。\n关闭窗口即退出。";
+            help.Text = run ? "暂停后可编辑映射。\n关闭窗口即退出。" :
+                "启用时会保存配置。\n关闭窗口即退出。";
             Hint(null);
         }
 

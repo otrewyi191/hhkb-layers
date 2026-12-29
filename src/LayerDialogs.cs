@@ -36,7 +36,7 @@ namespace HHKB
             profile = p;
             var defaults = Profile.Defaults();
             templates = new[] { new Layer(), Profile.WindowsLayer(), Profile.BrowserLayer(),
-                defaults.Layers[0], defaults.Layers[1], Profile.WorkflowyLayer(), selected.Copy() };
+                defaults.Layers[0], defaults.Layers[1], Profile.WorkflowyVimLayer(), Profile.WorkflowyLayer(), selected.Copy() };
             templates.Last().Mode = MatchMode.Global;
             templates.Last().Shortcut = "";
             templates.Last().Rules.Clear();
@@ -45,7 +45,7 @@ namespace HHKB
             name = new TextBox { Bounds = Ui.Box(124,68,314,30), Font = Ui.Font(15), MaxLength = 16 };
             Controls.Add(name);
             Ui.Label(this,"初始映射",23,114,98,30);
-            template = Ui.Choice(this,new[] { "空白层", "窗口管理", "浏览器", "桌面与导航", "文本编辑", "Workflowy 大纲", "复制当前层的映射" },
+            template = Ui.Choice(this,new[] { "空白层", "窗口管理", "浏览器", "桌面与导航", "文本编辑", "Workflowy · Vim", "Workflowy · 经典", "复制当前层的映射" },
                 124,115,314,"初始映射");
             int previous = 0;
             template.SelectedIndexChanged += delegate {
@@ -91,6 +91,72 @@ namespace HHKB
         }
     }
 
+    internal sealed class SubLayerDialog : Dialog
+    {
+        readonly Profile profile;
+        readonly Layer layer;
+        readonly string[] groups, keys;
+        readonly ComboBox group, toggle;
+        readonly CheckBox sticky;
+        readonly TextBox title;
+        readonly Label commands;
+        internal SubLayerDialog(Profile profile, Layer layer, string key) : base("子层设置",496,425)
+        {
+            this.profile=profile;
+            this.layer=layer;
+            Ui.Label(this,"子层设置",22,12,216,40,21,true);
+            Ui.Label(this,layer.Name,236,13,232,38,15,true,Ui.Green).TextAlign=ContentAlignment.MiddleRight;
+            Ui.Label(this,"把同一第一键的双键操作放进子层，进入后只需按第二键。",23,54,457,28,13,false,Ui.Muted);
+            groups=layer.Maps.Select(m=>m.First).Where(k=>k!="").Distinct().ToArray();
+            keys=LayerShortcuts.Endings;
+            Ui.Label(this,"双键组",23,96,99,29,14,true);
+            group=Ui.Choice(this,groups.Select(k=>Key.Titles[k]+"    ·    "+
+                String.Join(" / ",layer.Maps.Where(b=>b.First==k).Select(b=>Key.Titles[b.Last]))).ToArray(),130,96,339,"双键组");
+            sticky=SwitchPicker.Check(this,"单按进入子层，再按一次或按 Esc 返回",25,139,443,false);
+            Ui.Label(this,"第一键",23,183,103,29);
+            toggle=Ui.Choice(this,keys.Select(k=>Key.Titles[k]).ToArray(),130,183,339,"第一键");
+            Ui.Label(this,"子层名称",23,227,103,29);
+            title=new TextBox { Bounds=Ui.Box(130,227,339,30), Font=Ui.Font(15), MaxLength=12, AccessibleName="子层名称" };
+            Controls.Add(title);
+            var panel=Ui.Panel(this,Ui.Pale,25,272,444,66);
+            commands=Ui.Label(panel,"",10,3,424,60,13,false,Ui.Green);
+            CancelButton=Ui.Button(this,"取消",265,365,92,36,Close);
+            AcceptButton=Ui.Button(this,"确定",367,365,102,36,Save,true);
+            sticky.CheckedChanged+=delegate { title.Enabled=sticky.Checked; };
+            group.SelectedIndex=Math.Max(0,Array.IndexOf(groups,key ?? layer.Children.Select(c=>c.Key).FirstOrDefault()));
+            group.SelectedIndexChanged+=delegate { LoadGroup(); };
+            LoadGroup();
+        }
+        void LoadGroup()
+        {
+            string key=groups[group.SelectedIndex];
+            var child=layer.Children.FirstOrDefault(c=>c.Key==key);
+            sticky.Checked=title.Enabled=child!=null;
+            title.Text=child!=null ? child.Name : Key.Titles[key]+" 操作";
+            toggle.SelectedIndex=Array.IndexOf(keys,key);
+            commands.Text=String.Join("     ",layer.Maps.Where(b=>b.First==key)
+                .Select(b=>Key.Titles[b.Last]+"  "+b.Description(layer.Workflowy)));
+        }
+        void Save()
+        {
+            string before=groups[group.SelectedIndex], after=keys[toggle.SelectedIndex];
+            if (before!=after && groups.Contains(after))
+            {
+                MessageBox.Show(this,"这个第一键已有操作，请换一个按键。","子层设置"); return;
+            }
+            var draft=profile.Copy();
+            var changed=draft.Layers[profile.Layers.IndexOf(layer)];
+            changed.Children.RemoveAll(c=>c.Key==before);
+            if (sticky.Checked) changed.Children.Add(new SubLayer {Key=after,Name=title.Text.Trim()});
+            foreach(var m in changed.Maps.Where(b=>b.First==before)) m.Key=after+" "+m.Last;
+            try { draft.Validate(); }
+            catch(InvalidDataException e) { MessageBox.Show(this,e.Message,"请调整子层设置"); return; }
+            layer.Children=changed.Children;
+            layer.Maps=changed.Maps;
+            DialogResult=DialogResult.OK;
+        }
+    }
+
     internal sealed class CycleDialog : Dialog
     {
         readonly Profile profile;
@@ -133,7 +199,7 @@ namespace HHKB
             };
             checklist.SelectedIndex = 0;
             includeBase = SwitchPicker.Check(this,"末尾加入普通输入",25,378,241,p.IncludeBase);
-            indicator = SwitchPicker.Check(this,"显示组合键、循环和自动层浮窗",271,378,270,p.ShowIndicator);
+            indicator = SwitchPicker.Check(this,"显示当前层浮窗",302,378,232,p.ShowIndicator);
             Ui.Label(this,"无映射操作后自动退出",22,419,190,30);
             timeout = Ui.Choice(this,new[] {"15 秒","30 秒","60 秒","不自动退出"},214,420,193,"自动退出时间");
             timeout.SelectedIndex = Array.IndexOf(seconds,p.CycleSeconds);

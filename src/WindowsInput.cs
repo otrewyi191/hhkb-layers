@@ -141,6 +141,7 @@ namespace HHKB
         volatile bool stop;
         internal volatile string Error;
         internal Layout Active { get { return engine.Current; } }
+        internal int Sequence { get { return engine.Sequence; } }
         int previousButtons;
         bool padOnline;
         uint disconnectedAt;

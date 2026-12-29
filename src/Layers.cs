@@ -31,7 +31,8 @@ namespace HHKB
             { "Home", "行首" }, { "End", "行尾" }, { "PageUp", "上一页" }, { "PageDown", "下一页" },
             { "Delete", "删除" }, { "Ctrl+C", "复制" }, { "Ctrl+V", "粘贴" }, { "Ctrl+X", "剪切" },
             { "Ctrl+Z", "撤销" }, { "Ctrl+Y", "重做" }, { "Ctrl+A", "全选" }, { "Ctrl+S", "保存" },
-            { "Ctrl+Left", "前一个词" }, { "Ctrl+Right", "后一个词" }
+            { "Ctrl+Left", "前一个词" }, { "Ctrl+Right", "后一个词" },
+            { "ExitLayer", "退层打字" }
         };
         // Workflowy's commands are context-specific. Never relabel Tab or Ctrl+Enter in other layers.
         internal static readonly Dictionary<string, string> OutlineHints = new Dictionary<string, string> {
@@ -44,7 +45,8 @@ namespace HHKB
             { "Ctrl+Semicolon", "跳转到节点" }, { "Alt+T", "转到今天" },
             { "Ctrl+Alt+M", "移动到其他位置" }, { "Alt+Shift+L", "复制节点链接" },
             { "Ctrl+O", "显隐已完成项" }, { "Alt+W", "命令面板" },
-            { "Ctrl+Slash", "快捷键面板" }, { "Alt+Shift+M", "复制为镜像" }
+            { "Ctrl+Slash", "快捷键面板" }, { "Alt+Shift+M", "复制为镜像" },
+            { "Ctrl+Shift+Backspace", "删除节点" }, { "Alt+Shift+D", "复制节点" }
         };
         internal static string Describe(string chord, bool outline)
         {
@@ -98,6 +100,7 @@ namespace HHKB
             Codes.Add("Win", (int)Keys.LWin); Codes.Add("Ctrl", (int)Keys.LControlKey);
             Codes.Add("Alt", (int)Keys.LMenu); Codes.Add("Shift", (int)Keys.LShiftKey);
             foreach (string mod in Modifiers) Titles.Add(mod, mod);
+            Titles.Add("ExitLayer","退出当前层");
 
             Triggers.AddRange(new[] { "Tab", "CapsLock", "Space", "Menu", "F13", "F14" });
             Device("Mouse4", Mouse1, "鼠标侧键 1 · 后退");
@@ -127,8 +130,29 @@ namespace HHKB
     {
         [XmlAttribute] public string Key;
         [XmlAttribute] public string To;
+        [XmlAttribute] public bool ExitAfter;
+        public bool ShouldSerializeExitAfter() { return ExitAfter; }
+        // A space separates two successive source keys. '+' is reserved for output chords.
+        internal string First { get { int i=Key.IndexOf(' '); return i<0 ? "" : Key.Substring(0,i); } }
+        internal string Last { get { return Key.Substring(Key.IndexOf(' ')+1); } }
+        internal string Caption
+        {
+            get { return (First=="" ? "" : HHKB.Key.Titles[First] + " → ") + HHKB.Key.Titles[Last]; }
+        }
+        internal string Description(bool outline)
+        {
+            string label = HHKB.Key.Describe(To,outline);
+            return (label=="" ? HHKB.Key.Display(To) : label) + (ExitAfter && To!="ExitLayer" ? " · 退层" : "");
+        }
         public Binding() { }
-        public Binding(string key, string to) { Key = key; To = to; }
+        public Binding(string key, string to, bool exitAfter = false) { Key = key; To = to; ExitAfter = exitAfter; }
+    }
+
+    // A named prefix turns its two-key mappings into one persistent child layer.
+    public sealed class SubLayer
+    {
+        [XmlAttribute] public string Key;
+        [XmlAttribute] public string Name;
     }
 
     public sealed class Layer
@@ -145,11 +169,18 @@ namespace HHKB
         [XmlAttribute] public bool WorkflowyOnly;
         public bool ShouldSerializeWorkflowyOnly() { return false; }
         [XmlElement("Map")] public List<Binding> Maps = new List<Binding>();
+        [XmlElement("SubLayer")] public List<SubLayer> Children = new List<SubLayer>();
+
+        internal void PruneChildren()
+        {
+            Children.RemoveAll(c=>!Maps.Any(b=>b.First==c.Key));
+        }
 
         internal Layer Copy()
         {
             var copy = (Layer)MemberwiseClone();
-            copy.Maps = Maps.Select(b => new Binding(b.Key,b.To)).ToList();
+            copy.Maps = Maps.Select(b => new Binding(b.Key,b.To,b.ExitAfter)).ToList();
+            copy.Children = Children.Select(c=>new SubLayer { Key=c.Key, Name=c.Name }).ToList();
             copy.Rules = Rules.Select(r => new WindowRule(r.Kind,r.Value)).ToList();
             return copy;
         }
@@ -169,6 +200,8 @@ namespace HHKB
         [XmlAttribute] public string PreviousKey = "";
         [XmlAttribute] public bool IncludeBase = true;
         [XmlAttribute] public bool ShowIndicator = true;
+        [XmlAttribute] public bool ShowHints = true;
+        [XmlAttribute] public int IndicatorOpacity = 88;
         [XmlAttribute] public int CycleSeconds = 15;
         [XmlElement("Layer")] public List<Layer> Layers = new List<Layer>();
 
@@ -226,6 +259,30 @@ namespace HHKB
             } };
         }
 
+        internal static Layer WorkflowyVimLayer()
+        {
+            var layer = WorkflowyLayer();
+            layer.Mode = MatchMode.Global;
+            layer.Children.Add(new SubLayer { Key="M",Name="编辑" });
+            layer.Maps = new List<Binding> {
+                new Binding("H","Left"), new Binding("L","Right"),
+                new Binding("J","Down"), new Binding("K","Up"),
+                new Binding("W","Ctrl+Right"), new Binding("B","Ctrl+Left"),
+                new Binding("0","Home"), new Binding("I","ExitLayer"),
+                new Binding("X","Ctrl+Shift+Backspace"), new Binding("U","Ctrl+Z"),
+                new Binding("C","Ctrl+Enter"), new Binding("T","Alt+T"),
+                new Binding("N","Shift+Enter",true), new Binding("Slash","Ctrl+Semicolon",true),
+                new Binding("G H","Alt+Comma"), new Binding("G L","Alt+Period"),
+                new Binding("G J","Ctrl+Alt+Down"), new Binding("G K","Ctrl+Alt+Up"),
+                new Binding("M H","Shift+Tab"), new Binding("M L","Tab"),
+                new Binding("M J","Alt+Shift+Down"), new Binding("M K","Alt+Shift+Up"),
+                new Binding("M U","Ctrl+Z"), new Binding("M I","ExitLayer"),
+                new Binding("Y","Alt+Shift+L"),
+                new Binding("Z C","Ctrl+Up"), new Binding("Z O","Ctrl+Down")
+            };
+            return layer;
+        }
+
         internal static Profile Defaults()
         {
             return new Profile { Layers = {
@@ -257,8 +314,7 @@ namespace HHKB
                 p.Layers[i].CycleOrder = i+1;
                 p.Layers[i].Shortcut = shortcuts[i];
             }
-            var wf = WorkflowyLayer();
-            wf.Mode = MatchMode.Global;
+            var wf = WorkflowyVimLayer();
             wf.Shortcut = "Tab+W";
             p.Layers.Insert(0,wf);
             return p;
@@ -266,6 +322,8 @@ namespace HHKB
 
         internal void Validate()
         {
+            if (IndicatorOpacity < 40 || IndicatorOpacity > 100)
+                throw new InvalidDataException("浮窗不透明度应在 40% 到 100% 之间。");
             if (Layers.Count < 1 || Layers.Count > 12) throw new InvalidDataException("请保留 1 至 12 个按键层。");
             if (CycleEnabled && !CycleLayers.Any()) throw new InvalidDataException("请勾选至少一个循环层。");
             if (!new[] {0, 15, 30, 60}.Contains(CycleSeconds))
@@ -299,15 +357,33 @@ namespace HHKB
                     throw new InvalidDataException("触发键无效或重复，请为每层使用不同的触发键。");
             }
             LayerShortcuts.Validate(Layers,triggers);
+            var globalPrefixes = new HashSet<string>(Layers.Where(l=>l.Shortcut!="")
+                .Select(l=>LayerShortcuts.Prefix(l.Shortcut)));
             foreach (Layer layer in Layers)
             {
                 var used = new HashSet<string>();
+                var childKeys = new HashSet<string>();
+                foreach (var child in layer.Children)
+                {
+                    if (!Key.Keyboard.Contains(child.Key) || !childKeys.Add(child.Key) ||
+                        String.IsNullOrWhiteSpace(child.Name) || child.Name.Length>12)
+                        throw new InvalidDataException("请检查子层名称和按键，子层按键不能重复。");
+                    if (layer.Maps.Any(b=>b.Key==child.Key+" "+child.Key))
+                        throw new InvalidDataException("子层中再次按 "+Key.Titles[child.Key]+" 用于返回，不能同时分配给其他操作。");
+                }
+                var singleKeys = new HashSet<string>(layer.Maps.Select(b=>b.Key));
                 foreach (Binding b in layer.Maps)
                 {
-                    if (!Key.Keyboard.Contains(b.Key) || b.Key == "Esc" || !used.Add(b.Key))
+                    var inputs = (b.Key ?? "").Split(' ');
+                    if (inputs.Length>2 || inputs.Any(k=>!Key.Keyboard.Contains(k) || k=="Esc") || !used.Add(b.Key))
                         throw new InvalidDataException(layer.Name + " 中有无效或重复的按键。");
-                    if (triggers.Contains(b.Key) && (layer.Trigger.Length > 0 || layer.Shortcut.Length > 0 || InCycle(layer) || layer.Mode == MatchMode.Automatic))
-                        throw new InvalidDataException("按键 " + Key.Titles[b.Key] + " 在「" + layer.Name + "」已有映射，不能同时用作触发键。");
+                    if (inputs.Length==2 && singleKeys.Contains(b.First))
+                        throw new InvalidDataException("「" + layer.Name + "」中的 " + Key.Titles[b.First] + " 不能同时是单键和双键的第一键。");
+                    if (inputs.Length==2 && inputs.Any(globalPrefixes.Contains))
+                        throw new InvalidDataException("「" + layer.Name + "」的双键 " + b.Caption + " 与切层前置键冲突。");
+                    if (inputs.Any(triggers.Contains) && (layer.Trigger.Length > 0 || layer.Shortcut.Length > 0 || InCycle(layer) || layer.Mode == MatchMode.Automatic))
+                        throw new InvalidDataException("按键 " + b.Caption + " 在「" + layer.Name + "」已有映射，不能同时用作触发键。");
+                    if (b.To=="ExitLayer") continue;
                     string[] parts = (b.To ?? "").Split('+');
                     if ((b.To != "Win" && !Key.Keyboard.Contains(parts.Last())) ||
                         parts.Take(parts.Length - 1).Any(x => !Key.Modifiers.Contains(x)) ||
@@ -317,6 +393,8 @@ namespace HHKB
                         (parts.Contains("Ctrl") && parts.Contains("Alt") && parts.Contains("Delete")))
                         throw new InvalidDataException("不支持 Win + L 或 Ctrl + Alt + Delete。");
                 }
+                if (childKeys.Any(k=>!layer.Maps.Any(b=>b.First==k)))
+                    throw new InvalidDataException("每个子层需要至少一条双键映射。");
             }
         }
 

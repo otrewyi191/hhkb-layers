@@ -10,11 +10,13 @@ namespace HHKB
     {
         internal readonly int[] KeysDown;
         internal readonly bool Repeat;
+        internal readonly bool ExitAfter;
         internal readonly string Chord;
-        internal Stroke(string chord)
+        internal Stroke(string chord, bool exitAfter = false)
         {
             Chord = chord;
-            KeysDown = chord.Split('+').Select(x => Key.Codes[x]).ToArray();
+            ExitAfter = exitAfter || chord=="ExitLayer";
+            KeysDown = chord=="ExitLayer" ? new int[0] : chord.Split('+').Select(x => Key.Codes[x]).ToArray();
             Repeat = KeysDown.Length == 1 && new[] { "Left", "Down", "Up", "Right",
                 "Home", "End", "PageUp", "PageDown", "VolumeUp", "VolumeDown" }.Contains(chord);
         }
@@ -31,6 +33,10 @@ namespace HHKB
         internal readonly bool ByShortcut;
         internal readonly Stroke Tap;
         internal readonly Dictionary<int, Stroke> Map = new Dictionary<int, Stroke>();
+        internal readonly Dictionary<int,Dictionary<int,Stroke>> Sequences = new Dictionary<int,Dictionary<int,Stroke>>();
+        internal readonly Dictionary<int,Layout> Children = new Dictionary<int,Layout>();
+        internal readonly Layout Parent;
+        internal readonly SubLayer Child;
         internal Layout(Layer layer, int position = 0, bool automatic = false, bool byShortcut = false)
         {
             Source = layer;
@@ -41,7 +47,37 @@ namespace HHKB
             Trigger = automatic || byShortcut || position > 0 ? 0 : Key.Codes[layer.Trigger];
             Toggle = automatic || byShortcut || position > 0 || layer.Toggle;
             if (!Toggle && Trigger < Key.Mouse1) Tap = new Stroke(layer.Trigger);
-            foreach (var b in layer.Maps) Map.Add(Key.Codes[b.Key], new Stroke(b.To));
+            foreach (var b in layer.Maps)
+            {
+                var table = Map;
+                if (b.First!="")
+                {
+                    int first=Key.Codes[b.First];
+                    if (!Sequences.TryGetValue(first,out table))
+                        Sequences.Add(first,table=new Dictionary<int,Stroke>());
+                }
+                table.Add(Key.Codes[b.Last],new Stroke(b.To,b.ExitAfter));
+            }
+            foreach (var child in layer.Children)
+            {
+                int key=Key.Codes[child.Key];
+                Children.Add(key,new Layout(this,child,Sequences[key]));
+                Sequences.Remove(key);
+            }
+        }
+
+        Layout(Layout parent, SubLayer child, Dictionary<int,Stroke> commands)
+        {
+            Parent=parent;
+            Child=child;
+            Source=parent.Source;
+            Position=parent.Position;
+            Name=parent.Name+" › "+child.Name;
+            Trigger=parent.Trigger;
+            Toggle=parent.Toggle;
+            Automatic=parent.Automatic;
+            ByShortcut=parent.ByShortcut;
+            Map=commands;
         }
     }
 
@@ -59,6 +95,10 @@ namespace HHKB
         readonly bool includeBase;
         int activator;
         internal volatile Layout Current;
+        internal const int SequenceTimeout = 1500;
+        internal volatile int Sequence;
+        int sequenceSince;
+        bool sequenceUsed;
         internal const int Timeout = 15000;
         readonly Dictionary<int, Stroke> consumed = new Dictionary<int, Stroke>();
         readonly Action<Stroke> send;
@@ -126,6 +166,7 @@ namespace HHKB
             // key. Finish that chord, but don't replay the old layer's tap.
             if (!keepHeldPrefix) prefix = 0;
             pending = null;
+            Sequence = 0;
             Current = null;
             activator = 0;
             tap = false;
@@ -135,6 +176,7 @@ namespace HHKB
 
         internal void Reset()
         {
+            Sequence = 0;
             prefix = 0;
             pending = null;
             match = saved = null;
@@ -149,9 +191,16 @@ namespace HHKB
         internal void Expire(int now)
         {
             RefreshContext(now);
+            ExpireSequence(now);
             if (resolving || Current == null || Current.Automatic || Current.ByShortcut) return;
             int timeout = Current.Position == 0 ? Timeout : cycleTimeout;
             if (timeout > 0 && unchecked((uint)(now - lastUse)) >= timeout) Cancel(keepHeldPrefix: true);
+        }
+
+        void ExpireSequence(int now)
+        {
+            if (Sequence!=0 && !consumed.ContainsKey(Sequence) &&
+                unchecked((uint)(now-sequenceSince)) >= SequenceTimeout) Sequence=0;
         }
 
         internal bool Interested(int code)
@@ -170,7 +219,11 @@ namespace HHKB
             if (foreground == null) return; // offline tryout
             var snapshot = foreground();
             resolving = snapshot == WindowContext.Resolving;
-            if (resolving) return;
+            if (resolving)
+            {
+                if (Current==null || !Current.ByShortcut) Sequence=0;
+                return;
+            }
             if (snapshot == focus) return;
             focus = snapshot;
             Layout next = null;
@@ -251,6 +304,17 @@ namespace HHKB
             Current = next;
         }
 
+        void ChangeDepth(Layout next,int code,int now)
+        {
+            // Retain the root activator so releasing a held trigger still closes the whole layer.
+            int rootKey=activator;
+            Cancel();
+            consumed[code]=null;
+            lastUse=now;
+            activator=rootKey;
+            Current=next;
+        }
+
         internal bool Down(int code, bool modified, bool alreadyDown, int now)
         {
             return Down(code,modified ? Keys.Modifiers : Keys.None,alreadyDown,now);
@@ -261,7 +325,7 @@ namespace HHKB
             Stroke original = pending;
             pending = null;
             prefix = 0;
-            if (original != null) send(original);
+            if (original != null) Emit(original);
         }
 
         bool TryShortcut(int code, Keys modifiers, bool alreadyDown, int now)
@@ -284,6 +348,7 @@ namespace HHKB
             if (prefix != 0) FlushPrefix();
             Stroke original;
             if (!plain || alreadyDown || !prefixes.TryGetValue(code,out original)) return false;
+            Sequence = 0;
             prefix = code;
             Stroke mapped;
             pending = Current != null && Current.Map.TryGetValue(code,out mapped) ? mapped : original;
@@ -310,6 +375,11 @@ namespace HHKB
                 tap = false;
                 if (code == (int)Keys.Escape)
                 {
+                    if (Current.Parent!=null)
+                    {
+                        ChangeDepth(Current.Parent,code,now);
+                        return true;
+                    }
                     Cancel();
                     consumed[code] = null;
                     return true;
@@ -318,7 +388,8 @@ namespace HHKB
             if (shortcuts.Count != 0 && TryShortcut(code,modifiers,alreadyDown,now)) return true;
             if (resolving && (Current == null || !Current.ByShortcut)) return false;
             // Preserve native Ctrl/Shift/Alt/Win shortcuts and keys held before entry.
-            if (modified || alreadyDown || Key.IsModifier(code)) return false;
+            if (modified || Key.IsModifier(code)) { Sequence=0; return false; }
+            if (alreadyDown) return false;
             Layout next;
             if (code == forward || code == back)
             {
@@ -334,21 +405,60 @@ namespace HHKB
                 Enter(turnOff ? null : next,code,now);
                 return true;
             }
-            if (Current == null || !Current.Map.TryGetValue(code, out stroke)) return false;
+            if (Current == null) return false;
+            ExpireSequence(now);
+            if (Sequence!=0)
+            {
+                // A wrong second key must never fall through to a single-key command (e.g. X).
+                int leader=Sequence;
+                if (!Current.Sequences[leader].TryGetValue(code,out stroke))
+                {
+                    Sequence=0;
+                    consumed[code]=null;
+                    return true;
+                }
+                sequenceUsed=true;
+                if (!consumed.ContainsKey(leader)) Sequence=0;
+            }
+            else if (Current.Parent!=null && code==Key.Codes[Current.Child.Key])
+            {
+                ChangeDepth(Current.Parent,code,now);
+                return true;
+            }
+            else if (Current.Children.TryGetValue(code,out next))
+            {
+                ChangeDepth(next,code,now);
+                return true;
+            }
+            else if (Current.Sequences.ContainsKey(code))
+            {
+                consumed[code]=null;
+                sequenceSince=lastUse=now;
+                sequenceUsed=false;
+                Sequence=code;
+                return true;
+            }
+            else if (!Current.Map.TryGetValue(code,out stroke)) return false;
             lastUse = now;
             consumed[code] = stroke;
-            // These Workflowy actions place the caret in a text field. Allow immediate typing
-            // even if the user hasn't released the side button yet.
-            if (!Current.ByShortcut && Current.Source.Workflowy && (stroke.Chord == "Shift+Enter" || stroke.Chord == "Ctrl+Semicolon" ||
-                stroke.Chord == "Ctrl+Alt+M" || stroke.Chord == "Alt+W")) Cancel();
-            send(stroke);
+            Emit(stroke);
             return true;
+        }
+
+        void Emit(Stroke stroke)
+        {
+            // Keep the implicit text-entry behavior of classic Workflowy mappings.
+            if (stroke.ExitAfter || (Current!=null && !Current.ByShortcut && Current.Source.Workflowy &&
+                (stroke.Chord=="Shift+Enter" || stroke.Chord=="Ctrl+Semicolon" ||
+                stroke.Chord=="Ctrl+Alt+M" || stroke.Chord=="Alt+W"))) Cancel();
+            if (stroke.KeysDown.Length>0) send(stroke);
         }
 
         internal bool Up(int code)
         {
             if (saved != null && !saved.Toggle && savedActivator == code) saved = null;
             if (!consumed.Remove(code)) return false;
+            if (code==Sequence && sequenceUsed) Sequence=0;
             if (prefix == code) FlushPrefix();
             if (Current != null && Current.Trigger == code && !Current.Toggle)
             {

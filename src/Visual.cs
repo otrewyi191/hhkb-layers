@@ -136,15 +136,15 @@ namespace HHKB
             }
             else if (Map != null)
             {
-                string label = Key.Titles[Map.Key];
-                int w = Math.Max(32, Math.Min(90, label.Length * 8 + 16));
+                string label = Map.Caption;
+                int w = Math.Max(32, Math.Min(115, label.Length * 8 + 16));
                 Ui.Fill(g, Ui.Mint, Ui.Box(4,3,w,24), Ui.S(5));
                 Ui.Text(g, label, Ui.Font(12,true), Ui.Green, Ui.Box(4,2,w,24), true);
-                string hint = Key.Describe(Map.To,Workflowy);
+                string hint = Map.Description(Workflowy);
                 string display = Key.Display(Map.To);
-                if (hint.Length == 0) { hint = display; display = ""; }
-                Ui.Text(g, hint, Ui.Font(13), Ui.Ink, Ui.Box(w+15,0, (display.Length == 0 ? 301 : 160)-w,30));
-                Ui.Text(g, display, Ui.Font(12), Ui.Muted, Ui.Box(163,0,147,30));
+                if (Key.Describe(Map.To,Workflowy)=="" || Map.To=="ExitLayer") display="";
+                Ui.Text(g, hint, Ui.Font(13), Map.To=="Ctrl+Shift+Backspace" ? Ui.Red : Ui.Ink, Ui.Box(w+12,0, (display.Length == 0 ? 300 : 151)-w,30));
+                Ui.Text(g, display, Ui.Font(12), Ui.Muted, Ui.Box(166,0,151,30));
             }
             else Ui.Text(g, Text, Font, Enabled ? ForeColor : Ui.Muted, area, true);
             if (Focused && ShowFocusCues)
@@ -161,7 +161,11 @@ namespace HHKB
             { "Alt+Comma", "上层" }, { "Alt+Period", "聚焦" },
             { "Ctrl+Up", "折叠" }, { "Ctrl+Down", "展开" },
             { "Ctrl+Enter", "完成" }, { "Shift+Enter", "备注" },
-            { "Ctrl+Semicolon", "跳转" }, { "Alt+T", "今天" }
+            { "Ctrl+Semicolon", "跳转" }, { "Alt+T", "今天" },
+            { "Ctrl+Shift+Backspace", "删除" }, { "Ctrl+Z", "撤销" },
+            { "Left", "←" }, { "Down", "↓" }, { "Up", "↑" }, { "Right", "→" },
+            { "Home", "行首" }, { "ExitLayer", "打字" },
+            { "Ctrl+Left", "前词" }, { "Ctrl+Right", "后词" }, { "Alt+Shift+L","链接" }
         };
         readonly Dictionary<string, Rectangle> caps = new Dictionary<string, Rectangle>();
         string hover;
@@ -225,7 +229,9 @@ namespace HHKB
                 var r = key.Value;
                 string id = key.Key;
                 var binding = Layer.Maps.FirstOrDefault(m => m.Key == id);
-                bool mapped = binding != null;
+                bool leader = Layer.Maps.Any(m=>m.First==id);
+                bool mapped = binding != null || leader;
+                bool deletion = binding!=null && binding.To=="Ctrl+Shift+Backspace";
                 bool trigger = Layer.Trigger == id;
                 bool over = id == hover && Available(id);
                 bool disabled = !Available(id) && !trigger;
@@ -234,10 +240,10 @@ namespace HHKB
                 Ui.Fill(g, mapped ? Color.FromArgb(1, 81, 72) : trigger ? Color.FromArgb(211,166,94) :
                     Color.FromArgb(199,208,206), r, Ui.S(5));
                 r.Height -= Ui.S(2);
-                Ui.Fill(g, over ? Ui.Ink : trigger ? Ui.Amber : mapped ? Ui.Green :
+                Ui.Fill(g, over ? Ui.Ink : trigger ? Ui.Amber : deletion ? Ui.Red : leader ? Ui.Ink : mapped ? Ui.Green :
                     disabled ? Color.FromArgb(219,225,224) : Ui.White, r, Ui.S(5));
-                string action;
-                if (Layer.Workflowy && mapped && ShortLabels.TryGetValue(binding.To,out action))
+                string action=Layer.Children.Any(c=>c.Key==id) ? "子层" : "双键";
+                if (leader || (Layer.Workflowy && mapped && ShortLabels.TryGetValue(binding.To,out action)))
                 {
                     var top = new Rectangle(r.X,r.Y,r.Width,r.Height/2);
                     Ui.Text(g,text,Ui.Font(11,true),Ui.White,top,true);

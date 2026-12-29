@@ -415,6 +415,9 @@ namespace HHKB
             var p=Profile.Portable();
             p.Save("obj/Portable.xml");
             p=Profile.Read("obj/Portable.xml");
+            // Retain coverage of existing 1.4 configurations (classic W and V).
+            p.Layers[0].Maps=Profile.WorkflowyLayer().Maps;
+            p.Layers[0].Children.Clear();
             Check(p.Layers.All(x=>x.Mode==MatchMode.Global) && p.Layers[0].Shortcut=="Tab+W" &&
                 p.NextKey=="Mouse5" && p.Playable.Count()==3,"portable manual-only defaults");
             var sent=new List<Stroke>();
@@ -516,7 +519,7 @@ namespace HHKB
                 Check(old.Layers[0].Mode==MatchMode.Manual && old.Layers[0].Shortcut=="Tab+W" &&
                     old.Layers[0].Rules.Count==2,"add shortcut to 1.3 automatic layer without losing rules");
             }
-            using(var main=new MainForm(p,"obj/preview.xml",true)) Preview(main,"shortcuts");
+            using(var main=new MainForm(Profile.Read("obj/Portable.xml"),"obj/preview.xml",true)) Preview(main,"shortcuts");
             using(var dialog=new ShortcutDialog(p,p.Layers[0]))
             {
                 Preview(dialog,"shortcut-settings");
@@ -536,10 +539,223 @@ namespace HHKB
                 WindowKey(dialog,tab); WindowKey(dialog,'W'); WindowKey(dialog,'W',true); WindowKey(dialog,tab,true);
                 Check(dialog.PreviewText=="Workflowy","WinForms preview enters layer");
                 WindowKey(dialog,'W'); WindowKey(dialog,'W',true);
-                Check(dialog.PreviewText==Key.Display("Ctrl+Alt+Up"),"WinForms preview maps W");
+                Check(dialog.PreviewText==Key.Display("Ctrl+Right"),"WinForms preview maps Vim W");
                 WindowKey(dialog,tab); WindowKey(dialog,'W'); WindowKey(dialog,tab,true); WindowKey(dialog,'W',true);
                 Check(dialog.PreviewText=="普通输入","WinForms preview toggles off");
             }
+        }
+        static void VimChecks()
+        {
+            File.WriteAllText("obj/legacy-14.xml","<HHKBLayers ShowIndicator='false'><Layer Name='Workflowy' Shortcut='Tab+W' Workflowy='true'><Map Key='X' To='Ctrl+Down'/></Layer></HHKBLayers>");
+            var legacy=Profile.Read("obj/legacy-14.xml");
+            var prior=new List<Stroke>();
+            var oldEngine=new Engine(legacy,prior.Add);
+            oldEngine.Down(9,false,false,1);Press(oldEngine,'W');oldEngine.Up(9);Press(oldEngine,'X');
+            Check(prior.Single().Chord=="Ctrl+Down" && !legacy.ShowIndicator && legacy.Layers[0].Children.Count==0,
+                "do not turn an existing X mapping into deletion or re-enable a disabled indicator");
+            var p=Profile.Read("obj/Portable.xml");
+            var wf=p.Layers[0];
+            Check(wf.Workflowy && wf.Shortcut=="Tab+W" && wf.Maps.Count==27 &&
+                wf.Children.Single().Key=="M","shipped Vim layer and editing sublayer");
+            var sent=new List<Stroke>();
+            var engine=new Engine(p,sent.Add);
+            Action enter=()=>{engine.Down(9,false,false,1);Press(engine,'W');engine.Up(9);};
+            Check(!engine.Down('X',false,false,0) && !engine.Up('X'),"X outside layer is untouched");
+            enter();
+            foreach (var pair in new Dictionary<string,string> {
+                {"H","Left"},{"J","Down"},{"K","Up"},{"L","Right"},{"W","Ctrl+Right"},{"B","Ctrl+Left"},
+                {"0","Home"},{"U","Ctrl+Z"},{"C","Ctrl+Enter"},{"T","Alt+T"},
+                {"GH","Alt+Comma"},{"GL","Alt+Period"},{"GJ","Ctrl+Alt+Down"},{"GK","Ctrl+Alt+Up"},
+                {"Y","Alt+Shift+L"},
+                {"ZC","Ctrl+Up"},{"ZO","Ctrl+Down"}
+            })
+            {
+                sent.Clear();
+                foreach (char c in pair.Key) Press(engine,c);
+                Check(sent.Single().Chord==pair.Value && engine.Sequence==0 && engine.Current.Source==wf,"Vim "+pair.Key);
+            }
+            sent.Clear();
+            engine.Down('X',false,false,1);
+            for(int i=0;i<50;i++) engine.Down('X',false,true,2);
+            Check(engine.Up('X') && sent.Single().Chord=="Ctrl+Shift+Backspace","held delete fires once");
+            var events=Native.BuildInput(sent.Single());
+            Check(events.Select(x=>(int)x.value.kb.vk).SequenceEqual(new[]{162,160,8,8,160,162}),"delete output key order");
+            Check(!engine.Down('X',Keys.Control,false,3) && !engine.Up('X'),"Ctrl+X remains native");
+            sent.Clear();
+            Press(engine,'G'); Press(engine,'X');
+            Check(sent.Count==0 && engine.Sequence==0,"invalid prefix cannot run deletion");
+            var parent=engine.Current;
+            engine.Down('M',false,false,0);
+            engine.Down('M',false,true,1);
+            Check(engine.Current.Parent==parent && engine.Current.Name=="Workflowy › 编辑" && sent.Count==0,"M enters child once on hold");
+            engine.Up('M');
+            engine.Expire(9000);
+            Check(engine.Current.Parent==parent && engine.Sequence==0 && sent.Count==0,"M persists after release and waiting");
+            engine.Down('J',false,false,1); engine.Down('J',false,true,2); engine.Up('J');
+            Press(engine,'K');Press(engine,'H');Press(engine,'L');Press(engine,'U');
+            Check(sent.Select(s=>s.Chord).SequenceEqual(new[]{"Alt+Shift+Down","Alt+Shift+Up","Shift+Tab","Tab","Ctrl+Z"}),
+                "single keys inside editing child, do not reorder on repeat");
+            Check(!engine.Down('M',Keys.Control,false,3) && !engine.Up('M') && engine.Current.Parent==parent,"Ctrl+M remains native");
+            Press(engine,'M'); Press(engine,'J');
+            Check(engine.Current==parent && sent.Last().Chord=="Down","M returns to parent J navigation");
+            Press(engine,'M');Press(engine,27);
+            Check(engine.Current==parent,"Esc returns to parent");
+            Press(engine,'M');Press(engine,'I');
+            Check(engine.Current==null,"I exits both levels for text entry");
+            enter();Press(engine,'M');enter();
+            Check(engine.Current==null,"Tab+W exits from child");
+            enter();Press(engine,'M');
+            engine.Down(9,false,false,2);Press(engine,'M');engine.Up(9);
+            Check(engine.Current.Source==p.Layers[3],"Tab+M overrides M while in child");
+            enter();
+            sent.Clear();
+            engine.Down('G',false,false,1);engine.Down('L',false,false,2);
+            engine.Up('G');engine.Up('L');
+            Check(engine.Sequence==0 && sent.Single().Chord=="Alt+Period","release prefix first");
+            Press(engine,'G'); engine.Expire(5+Engine.SequenceTimeout);
+            Check(engine.Sequence==0 && engine.Current!=null,"only pending group times out");
+            Press(engine,'G');engine.Down('H',false,false,2000);engine.Up('H');
+            Check(sent.Last().Chord=="Left","check elapsed on keydown even if timer delayed");
+            Press(engine,'G');
+            Check(!engine.Down('C',Keys.Control,false,6) && engine.Sequence==0,"native modifier cancels sequence");
+            Press(engine,'Z'); Press(engine,27);
+            Check(engine.Sequence==0 && engine.Current==null,"one Esc leaves layer during sequence");
+            enter(); Press(engine,'G');
+            engine.Down(9,false,false,6);Press(engine,'E');engine.Up(9);
+            Check(engine.Current.Source==p.Layers[2] && engine.Sequence==0,"switch shortcuts preempt waiting group");
+            enter(); sent.Clear(); Press(engine,'I');
+            Check(engine.Current==null && sent.Count==0 && !engine.Down('X',false,false,6),"i exits without injection");
+            enter(); Press(engine,'N');
+            Check(engine.Current==null && sent.Single().Chord=="Shift+Enter","note enters text mode");
+            enter(); Press(engine,Key.Codes["Slash"]);
+            Check(engine.Current==null && sent.Last().Chord=="Ctrl+Semicolon","jump enters text mode");
+            enter();Press(engine,'G');engine.Reset();
+            Check(engine.Sequence==0 && engine.Current==null,"pause clears pending group");
+            foreach (string key in new[]{"G","G J","M M","M Esc","Tab L","G Tab","J K","M X X","M  X","M Fn"})
+            {
+                var bad=p.Copy();
+                bad.Layers[0].Maps.Add(new Binding(key,"Home"));
+                Invalid(bad.Validate,"invalid or ambiguous sequence "+key);
+            }
+            var custom=p.Copy();
+            custom.Layers[0].Trigger="Mouse4";
+            var hold=new Engine(custom,sent.Add);
+            hold.Down(Key.Mouse1,false,false,0);Press(hold,'M');Press(hold,'K');
+            Check(hold.Up(Key.Mouse1) && hold.Current==null,"releasing root direct trigger exits child");
+            using (var dialog=new SubLayerDialog(custom,custom.Layers[0],null))
+            {
+                Preview(dialog,"sub-layer");
+                dialog.Show();
+                dialog.Controls.OfType<ComboBox>().Single(c=>c.AccessibleName=="第一键").SelectedItem="R";
+                dialog.AcceptButton.PerformClick();
+                Check(custom.Layers[0].Children.Single().Key=="R" && custom.Layers[0].Maps.Count(m=>m.First=="R")==6,
+                    "rebind the whole editing group");
+            }
+            using (var dialog=new SubLayerDialog(custom,custom.Layers[0],"R"))
+            {
+                dialog.StartPosition=FormStartPosition.Manual; dialog.Location=new Point(-30000,-30000);
+                dialog.Opacity=0;dialog.Show();
+                dialog.Controls.OfType<CheckBox>().Single().Checked=false;
+                dialog.AcceptButton.PerformClick();
+                Check(custom.Layers[0].Children.Count==0 && custom.Layers[0].Maps.Any(m=>m.Key=="R J"),"restore temporary sequences");
+            }
+            custom=p.Copy();
+            custom.Layers[2].Maps.Add(new Binding("D D","Ctrl+Shift+Backspace"));
+            Invalid(custom.Validate,"existing D conflicts with DD");
+            custom.Layers[2].Maps.Last().Key="Y Y";
+            engine=new Engine(custom,sent.Add);
+            engine.Down(9,false,false,1);Press(engine,'E');engine.Up(9);
+            sent.Clear();
+            engine.Down('Y',false,false,1);engine.Down('Y',false,true,2);engine.Up('Y');
+            Check(sent.Count==0,"repeated key must be released first");
+            Press(engine,'Y');
+            Check(sent.Single().Chord=="Ctrl+Shift+Backspace","custom two-tap on other layer");
+            using (var edit=new MappingDialog(custom,custom.Layers[0],"M J"))
+            {
+                Preview(edit,"sequence");
+                edit.Show();
+                var fields=edit.Controls.OfType<ComboBox>();
+                fields.Single(c=>c.AccessibleName=="双键第一键").SelectedItem="R";
+                edit.Controls.OfType<CheckBox>().Single(c=>c.Text.StartsWith("执行后")).Checked=true;
+                edit.AcceptButton.PerformClick();
+                var map=custom.Layers[0].Maps.Single(b=>b.Key=="R J");
+                Check(map.ExitAfter && map.To=="Alt+Shift+Down" && map.Caption=="R → J","edit dual mapping in UI");
+            }
+            custom.Save("obj/custom.xml");
+            Check(Profile.Read("obj/custom.xml").Layers[0].Maps.Single(m=>m.Key=="R J").ExitAfter,"persist map behavior");
+            using (var test=new TryoutDialog(p))
+            {
+                test.StartPosition=FormStartPosition.Manual;test.Location=new Point(-30000,-30000);
+                test.Opacity=0;test.Show();
+                WindowKey(test,9);WindowKey(test,'W');WindowKey(test,'W',true);WindowKey(test,9,true);
+                WindowKey(test,'M');WindowKey(test,'M',true);
+                Check(test.PreviewText=="Workflowy › 编辑","preview enters child");
+                WindowKey(test,'J');WindowKey(test,'J',true);
+                Check(test.PreviewText==Key.Display("Alt+Shift+Down"),"preview child action");
+                WindowKey(test,'M');WindowKey(test,'M',true);
+                Check(test.PreviewText=="Workflowy","preview returns to Workflowy");
+                WindowKey(test,'J');WindowKey(test,'J',true);
+                Check(test.PreviewText==Key.Display("Down"),"J navigates again after editing child");
+                WindowKey(test,'G');WindowKey(test,'G',true);
+                Check(test.PreviewText.StartsWith("G  →"),"pending preview");
+                WindowKey(test,'K');WindowKey(test,'K',true);
+                Check(test.PreviewText==Key.Display("Ctrl+Alt+Up"),"preview sequence");
+                WindowKey(test,'X');WindowKey(test,'X',true);
+                Check(test.PreviewText==Key.Display("Ctrl+Shift+Backspace"),"preview only, no actual deletion");
+                WindowKey(test,'I');WindowKey(test,'I',true);
+                Check(test.PreviewText=="普通输入","preview i exits");
+            }
+        }
+        static void IndicatorChecks()
+        {
+            var p=Profile.Read("obj/Portable.xml");
+            var wf=p.Layers[0];
+            Check(p.ShowIndicator && p.ShowHints && p.IndicatorOpacity==88,"floating hints default");
+            var area=new Rectangle(0,0,1366,728);
+            using(var view=new LayerIndicator())
+            {
+                view.Configure(wf,"Tab + W",true,88,0,area);
+                int full=view.Height;
+                Check(area.Contains(view.Bounds) && view.EntryCount==22 && view.PageCount==1 &&
+                    Math.Abs(view.Opacity-.88)<.01,"all Vim bindings on one page");
+                Preview(view,"hints");
+                view.Configure(wf,"Tab + W",true,88,0,area,wf.Children.Single());
+                Check(view.EntryCount==6 && view.Height<full &&
+                    LayerIndicator.Items(wf,wf.Children.Single(),0).Single(i=>i.Caption=="J").Description=="节点下移","show child commands");
+                Preview(view,"hints-move");
+                view.Configure(wf,"Tab + W",true,88,'G',area);
+                Check(view.EntryCount==4 && view.Height<full,"filter live leader bindings");
+                Preview(view,"hints-go");
+                view.Configure(wf,"Tab + W",false,70,'G',area);
+                Check(view.EntryCount==0 && view.Height==Ui.S(44),"layer-only mode");
+                view.Configure(p.Layers[2],"Tab + E",true,90,0,area);
+                Check(view.EntryCount==p.Layers[2].Maps.Count,"hints follow selected layer");
+                var custom=wf.Copy();
+                custom.Maps.Add(new Binding("R R","Ctrl+F5"));
+                custom.Maps.Add(new Binding("F1","Ctrl+F1"));
+                custom.Maps.Add(new Binding("F2","Ctrl+F2"));
+                view.Configure(custom,"Tab + W",true,88,0,area);
+                Check(view.PageCount>1 && view.EntryCount==25,"extra mappings can page");
+                view.Configure(custom,"Tab + W",true,88,'R',area);
+                Check(view.EntryCount==1 && LayerIndicator.Items(custom,null,'R').Single().Description=="Ctrl + F5","custom chord fallback");
+            }
+            using (var dialog=new IndicatorDialog(p,wf))
+            {
+                Preview(dialog,"hint-settings");
+                dialog.Show();
+                var fields=dialog.Controls.OfType<CheckBox>();
+                var toggle=fields.Single(c=>c.Text.StartsWith("显示当前"));
+                var list=fields.Single(c=>c.Text.StartsWith("同时显示"));
+                var slider=dialog.Controls.OfType<TrackBar>().Single();
+                toggle.Checked=false;
+                Check(!slider.Enabled && !list.Enabled,"master disable hints");
+                toggle.Checked=true;list.Checked=false;slider.Value=71;
+                dialog.AcceptButton.PerformClick();
+                p.Save("obj/indicator.xml");
+                var read=Profile.Read("obj/indicator.xml");
+                Check(read.ShowIndicator && !read.ShowHints && read.IndicatorOpacity==71,"options saved and restored");
+            }
+            p.IndicatorOpacity=20; Invalid(p.Validate,"unreadable opacity");
         }
         static void Run()
         {
@@ -664,6 +880,8 @@ namespace HHKB
             WorkflowyChecks();
             ContextChecks();
             ShortcutChecks();
+            VimChecks();
+            IndicatorChecks();
         }
         [STAThread] static int Main(string[] args)
         {

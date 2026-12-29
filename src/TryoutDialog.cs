@@ -79,18 +79,39 @@ namespace HHKB
             string info = Key.Describe(stroke.Chord,previewOutline);
             display.Text = Key.Display(stroke.Chord);
             detail.Text = info.Length == 0 ? "将发送的按键" : info;
-            if (previewOutline && engine.Current == null && info.Length != 0) detail.Text += "   ·   已退层，可输入文字";
+            if (engine.Current == null && (stroke.ExitAfter || (previewOutline && info.Length != 0))) detail.Text += "   ·   已退层，可输入文字";
         }
         bool previewOutline;
+        int sequence;
         void UpdateLayer()
         {
             previewOutline = engine.Current != null && engine.Current.Source.Workflowy;
             if (outline != null) outline.Text = engine.Current != null && engine.Current.Source == outlineLayer ?
                 "退出 " + outlineLayer.Name + " 模拟" : "模拟进入 " + outlineLayer.Name + " 层";
             string name = engine.Current == null ? "普通按键" : engine.Current.Name;
+            if (sequence!=engine.Sequence)
+            {
+                sequence=engine.Sequence;
+                if (sequence!=0)
+                {
+                    var options=engine.Current.Source.Maps.Where(b=>b.First!="" && Key.Codes[b.First]==sequence);
+                    display.Text=Key.Titles[options.First().First]+"  →  …";
+                    detail.Text=String.Join("    ",options.Select(b=>Key.Titles[b.Last]+" "+b.Description(previewOutline)));
+                }
+                else if (display.Text.EndsWith("→  …"))
+                {
+                    display.Text=name;
+                    detail.Text="等待按键";
+                }
+            }
             if (layer.Text == name) return;
             layer.Text = name;
-            if (engine.Current != null && engine.Current.ByShortcut)
+            if (engine.Current != null && engine.Current.Parent!=null)
+            {
+                display.Text = name;
+                detail.Text = "再按 " + Key.Titles[engine.Current.Child.Key] + " 或 Esc 返回 " + engine.Current.Parent.Name;
+            }
+            else if (engine.Current != null && engine.Current.ByShortcut)
             {
                 display.Text = name;
                 detail.Text = "再按 " + Key.Display(engine.Current.Source.Shortcut) + " 或 Esc 退出";
@@ -140,7 +161,13 @@ namespace HHKB
                     display.Text = id == null ? ((Keys)code).ToString() : Key.Titles[id];
                     detail.Text = engine.Triggers.Contains(code) ? "触发键" : "原按键";
                 }
+                bool pending=engine.Sequence!=0;
                 engine.Down(code, ModifierKeys, repeat, Environment.TickCount);
+                if (pending && engine.Sequence==0 && detail.Text=="原按键" && engine.Current!=null)
+                {
+                    display.Text="组合已取消";
+                    detail.Text="未匹配双键，未执行单键动作";
+                }
             }
             UpdateLayer();
             return true;
