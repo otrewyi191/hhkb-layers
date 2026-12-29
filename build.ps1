@@ -8,10 +8,12 @@ try {
     }
     if (!(Test-Path -LiteralPath $compiler)) { throw 'The .NET Framework C# compiler was not found.' }
     # Keep release builds separate from the running app and its local settings.
-    $output = if ($Release) { 'obj\release' } else { 'bin\1.2' }
+    $output = if ($Release) { 'obj\release' } else { 'bin\1.3' }
     $null = New-Item -ItemType Directory -Path $output, obj -Force
     $app = Join-Path $output 'HHKBLayers.exe'
     $common = @('/nologo', '/codepage:65001', '/platform:anycpu', '/optimize+', '/warnaserror+', '/win32manifest:app.manifest')
+    $wpf = Join-Path (Split-Path -Parent $compiler) 'WPF'
+    $common += @("/r:$wpf\UIAutomationClient.dll", "/r:$wpf\UIAutomationTypes.dll", "/r:$wpf\WindowsBase.dll")
     & $compiler @common /t:exe /out:obj\Checks.exe /main:HHKB.Checks src\*.cs tests\Checks.cs
     if ($LASTEXITCODE) { throw 'Check build failed.' }
     & .\obj\Checks.exe --icon

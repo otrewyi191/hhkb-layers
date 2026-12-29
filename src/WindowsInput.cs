@@ -11,26 +11,17 @@ namespace HHKB
 {
     internal static class Native
     {
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int length);
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr handle, uint flags, StringBuilder path, ref int length);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("kernel32.dll")] static extern uint GetCurrentProcessId();
-        internal static bool MatchesWorkflowy(string app, string caption)
+        internal static string ProcessFile(IntPtr window)
         {
-            if (String.Equals(app,"Workflowy.exe",StringComparison.OrdinalIgnoreCase)) return true;
-            // Match a separate title segment, not arbitrary pages discussing Workflowy.
-            foreach (string part in caption.Split(new[] { " - ", " – ", " — ", " | ", " · ", " • " },StringSplitOptions.RemoveEmptyEntries))
-                if (String.Equals(part.Trim(),"Workflowy",StringComparison.OrdinalIgnoreCase)) return true;
-            return false;
-        }
-        internal static bool WorkflowyFocused()
-        {
-            IntPtr window = GetForegroundWindow();
             uint pid;
-            if (window == IntPtr.Zero || GetWindowThreadProcessId(window,out pid) == 0 || pid == GetCurrentProcessId()) return false;
+            if (window == IntPtr.Zero || GetWindowThreadProcessId(window,out pid) == 0 || pid == GetCurrentProcessId()) return "";
             var buffer = new StringBuilder(1024);
             IntPtr handle = OpenProcess(0x1000,false,pid); // PROCESS_QUERY_LIMITED_INFORMATION
             if (handle != IntPtr.Zero)
@@ -38,15 +29,17 @@ namespace HHKB
                 try
                 {
                     int length = buffer.Capacity;
-                    if (QueryFullProcessImageName(handle,0,buffer,ref length) &&
-                        MatchesWorkflowy(Path.GetFileName(buffer.ToString()),""))
-                        return window == GetForegroundWindow();
+                    if (QueryFullProcessImageName(handle,0,buffer,ref length))
+                        return Path.GetFileName(buffer.ToString());
                 }
                 finally { CloseHandle(handle); }
             }
-            buffer.Clear();
-            return GetWindowText(window,buffer,buffer.Capacity) > 0 &&
-                MatchesWorkflowy("",buffer.ToString()) && window == GetForegroundWindow();
+            return "";
+        }
+        internal static string Caption(IntPtr window)
+        {
+            var buffer = new StringBuilder(2048);
+            return GetWindowText(window,buffer,buffer.Capacity) > 0 ? buffer.ToString() : "";
         }
         internal delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
         [DllImport("user32.dll", SetLastError = true)]
@@ -140,6 +133,7 @@ namespace HHKB
     internal sealed class WindowsInput : IDisposable
     {
         readonly Engine engine;
+        readonly ForegroundMonitor monitor;
         readonly Thread worker;
         readonly ManualResetEventSlim ready = new ManualResetEventSlim();
         readonly Native.Hook keyboard, mouse;
@@ -154,7 +148,9 @@ namespace HHKB
 
         internal WindowsInput(Profile profile)
         {
-            engine = new Engine(profile, Native.Send, Native.WorkflowyFocused);
+            if (profile.Layers.Any(l => l.Mode != MatchMode.Global && l.Maps.Count > 0))
+                monitor = new ForegroundMonitor(profile);
+            engine = new Engine(profile, Native.Send, monitor == null ? null : new Func<WindowContext>(monitor.Read));
             keyboard = KeyboardHook;
             mouse = MouseHook;
             padTriggers = engine.Triggers.Where(x => x >= Key.PadBase).ToArray();
@@ -172,6 +168,7 @@ namespace HHKB
         public void Dispose()
         {
             stop = true;
+            if (monitor != null) monitor.Dispose();
             if (worker.IsAlive) worker.Join(1500);
             if (!worker.IsAlive) ready.Dispose();
         }
@@ -190,6 +187,8 @@ namespace HHKB
             {
                 using (var timer = new System.Windows.Forms.Timer { Interval = padTriggers.Length == 0 ? 100 : 16 })
                 {
+                    if (monitor != null) monitor.Start();
+                    engine.RefreshContext(Environment.TickCount);
                     if (padTriggers.Length != 0) PollPad();
                     kb = Install(13, keyboard); // WH_KEYBOARD_LL
                     if (engine.Triggers.Contains(Key.Mouse1) || engine.Triggers.Contains(Key.Mouse2))
@@ -213,6 +212,7 @@ namespace HHKB
             {
                 if (ms != IntPtr.Zero) Native.UnhookWindowsHookEx(ms);
                 if (kb != IntPtr.Zero) Native.UnhookWindowsHookEx(kb);
+                if (monitor != null) monitor.Dispose();
                 engine.Reset();
                 ready.Set();
             }
@@ -242,6 +242,8 @@ namespace HHKB
                     {
                         int vk = Marshal.ReadInt32(data);
                         bool up = (flags & 0x80) != 0;
+                        if (up && engine.Current != null && engine.Current.Trigger == vk)
+                            engine.RefreshContext(Environment.TickCount);
                         if (up ? engine.Up(vk) : engine.Interested(vk) &&
                             engine.Down(vk, Modified(), Native.GetAsyncKeyState(vk) < 0, Environment.TickCount))
                             return new IntPtr(1);

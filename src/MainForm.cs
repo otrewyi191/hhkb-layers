@@ -16,7 +16,7 @@ namespace HHKB
         Layer selected;
         WindowsInput input;
         readonly Label heading, status, tip, total, help;
-        readonly CheckBox scope;
+        readonly UiButton scope;
         readonly UiButton power, save, add, rename, remove, newMap, test, cycle;
         readonly Panel sidebar, maps;
         readonly ComboBox trigger, mode;
@@ -36,7 +36,7 @@ namespace HHKB
             config = file;
             profile = p;
             selected = profile.Layers[0];
-            Text = "HHKB Layers 1.2";
+            Text = "HHKB Layers 1.3";
             AutoScaleMode = AutoScaleMode.None;
             Font = Ui.Font();
             StartPosition = FormStartPosition.CenterScreen;
@@ -73,16 +73,13 @@ namespace HHKB
             Ui.Button(bar,"最小化到托盘",18,511,158,34,ToTray,false,true);
 
             heading = Ui.Label(this,"",219,84,362,40,21,true);
-            scope = SwitchPicker.Check(this,"仅限 Workflowy",574,90,151,false);
-            scope.CheckedChanged += delegate {
-                if (!syncing) { selected.WorkflowyOnly = scope.Checked; Changed(); }
-            };
+            scope = Ui.Button(this,"应用与网页",570,87,153,34,EditRules,false,true);
             rename = Ui.Button(this,"重命名",731,87,90,32,Rename);
             remove = Ui.Button(this,"删除",830,87,64,32,DeleteLayer);
             remove.ForeColor = Ui.Red;
             Ui.Label(this,"直达键",219,132,70,30);
             trigger = SwitchPicker.Create(this,293,133,225,"直达键",selected.Trigger);
-            Ui.Label(this,"激活方式",555,132,86,30);
+            Ui.Label(this,"直达方式",555,132,86,30);
             mode = Ui.Choice(this,new[] { "按住进入，松开退出", "单按切换，再按退出" },643,133,251,"激活方式");
             trigger.SelectedIndexChanged += delegate { ChangeTrigger(); };
             mode.SelectedIndexChanged += delegate {
@@ -142,8 +139,7 @@ namespace HHKB
         {
             syncing = true;
             heading.Text = selected.Name;
-            scope.Visible = selected.Workflowy;
-            scope.Checked = selected.WorkflowyOnly;
+            scope.Text = selected.Mode == MatchMode.Global ? "应用与网页" : "应用与网页  ·  " + selected.Rules.Count;
             trigger.SelectedIndex = Array.IndexOf(SwitchPicker.Keys,selected.Trigger);
             mode.SelectedIndex = selected.Trigger == "" ? -1 : selected.Toggle ? 1 : 0;
             board.Layer = selected;
@@ -162,6 +158,7 @@ namespace HHKB
                 if (l.Trigger == "Mouse4" || l.Trigger == "Mouse5")
                     hotkey = (l.Trigger == "Mouse4" ? "侧键 1" : "侧键 2") + (l.Toggle ? "  ·  切换" : "  ·  按住");
                 btn.Subtitle = l.Maps.Count == 0 ? "空层，暂时跳过" :
+                    l.Mode == MatchMode.Automatic ? "自动  ·  " + l.Rules.Count + " 个条件" :
                     profile.InCycle(l) ? "循环 " + (profile.Playable.ToList().IndexOf(l)+1) +
                         (l.Trigger == "" ? "" : "  ·  " + Key.Titles[l.Trigger]) :
                     hotkey.Length > 0 ? hotkey : "未启用";
@@ -217,16 +214,18 @@ namespace HHKB
             else if (key == "Delete" && b == null) tip.Text = "若已把 Delete 拨成退格，请从「添加映射」中选择 Backspace。";
             else if (b != null) tip.Text = Key.Titles[key] + "    →    " + Key.Display(b.To) + "     " + Key.Describe(b.To,selected.Workflowy);
             else if (selected.Maps.Count == 0) tip.Text = "此层还没有映射，启用时会跳过。";
-            else if (selected.Workflowy && (selected.Trigger != "" || profile.InCycle(selected)))
-                tip.Text = (selected.WorkflowyOnly ? "匹配 Workflowy 进程或窗口标题。" : "此层对所有窗口生效。") +
-                    (selected.Toggle || profile.InCycle(selected) ? "输入正文前请按 Esc 退层。" : "按住直达键整理大纲，松开后恢复打字。");
+            else if (selected.Mode == MatchMode.Automatic)
+                tip.Text = "匹配后自动进入，离开恢复原层。按 Esc 暂停本次匹配，方便打字。";
+            else if (selected.Mode == MatchMode.Manual)
+                tip.Text = selected.Trigger != "" || profile.InCycle(selected) ? "仅在匹配的应用或网页中响应直达键和循环键。"
+                    : "请设置直达键、加入循环，或在「应用与网页」中改为自动进入。";
             else if (profile.InCycle(selected))
             {
                 string a = profile.NextKey == "" ? "" : Key.Titles[profile.NextKey] + " 切到下一层";
                 string bText = profile.PreviousKey == "" ? "" : Key.Titles[profile.PreviousKey] + " 切到上一层";
                 tip.Text = String.Join("，",new[] { a,bText }.Where(s => s != "")) + "。Esc 返回普通输入。";
             }
-            else if (selected.Trigger == "") tip.Text = "设置直达键或在「循环设置」中勾选此层。";
+            else if (selected.Trigger == "") tip.Text = "设置直达键、加入循环，或在「应用与网页」中设置自动进入。";
             else if (Key.Codes[selected.Trigger] >= Key.PadBase) tip.Text = "读取第一个 XInput 手柄，游戏仍会收到原按键。15 秒无操作后自动退出该层。";
             else if (Key.Codes[selected.Trigger] >= Key.Mouse1) tip.Text = "该侧键的原功能会被占用。15 秒无操作后自动退出该层。";
             else if (selected.Toggle) tip.Text = "单按 " + Key.Titles[selected.Trigger] + " 切换层，原功能停用。15 秒无操作后自动退出。";
@@ -244,6 +243,11 @@ namespace HHKB
         void EditCycle()
         {
             using (var dialog = new CycleDialog(profile))
+                if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
+        }
+        void EditRules()
+        {
+            using (var dialog = new MatchDialog(profile,selected))
                 if (dialog.ShowDialog(this) == DialogResult.OK) Changed();
         }
         void Rename()
@@ -276,7 +280,7 @@ namespace HHKB
         {
             try
             {
-                using (var dialog = new TryoutDialog(profile)) dialog.ShowDialog(this);
+                using (var dialog = new TryoutDialog(profile,selected)) dialog.ShowDialog(this);
             }
             catch (InvalidOperationException ex) { Warn("请先配置按键层", ex.Message); }
         }
@@ -332,7 +336,7 @@ namespace HHKB
             if (active != current)
             {
                 current = active;
-                if (active != null && active.Position > 0)
+                if (active != null && (active.Position > 0 || active.Automatic))
                 {
                     if (profile.ShowIndicator) indicator.Display(active,profile.Playable.Count());
                     if (selected != active.Source) { selected = active.Source; Bind(); return; }
@@ -345,7 +349,7 @@ namespace HHKB
         {
             bool run = Running;
             if (!run) status.Text = dirty ? "●  已暂停   ·   未保存" : "●  已暂停";
-            else status.Text = current == null ? "●  已启用" : "●  当前层   " + current.Name;
+            else status.Text = current == null ? "●  已启用" : (current.Automatic ? "●  自动进入   " : "●  当前层   ") + current.Name;
             status.ForeColor = run ? Ui.Green : Ui.Muted;
             power.Text = run ? "暂停映射" : "启用映射";
             trayPower.Text = power.Text;

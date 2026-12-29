@@ -37,6 +37,8 @@ namespace HHKB
             var defaults = Profile.Defaults();
             templates = new[] { new Layer(), Profile.WindowsLayer(), Profile.BrowserLayer(),
                 defaults.Layers[0], defaults.Layers[1], Profile.WorkflowyLayer(), selected.Copy() };
+            templates.Last().Mode = MatchMode.Global;
+            templates.Last().Rules.Clear();
             Ui.Label(this,"新建按键层",22,14,403,38,21,true);
             Ui.Label(this,"名称",23,67,98,30);
             name = new TextBox { Bounds = Ui.Box(124,68,314,30), Font = Ui.Font(15), MaxLength = 16 };
@@ -61,8 +63,8 @@ namespace HHKB
                 "可稍后在「循环设置」中指定循环键。空白层会暂时跳过。";
             var tip = Ui.Label(this,normalTip,22,278,423,25,13,false,Ui.Muted);
             template.SelectedIndexChanged += delegate {
-                bool outline = templates[template.SelectedIndex].Workflowy;
-                tip.Text = outline ? "建议按住侧键进入。默认匹配 Workflowy 进程或窗口标题。" : normalTip;
+                bool outline = templates[template.SelectedIndex].Mode == MatchMode.Automatic;
+                tip.Text = outline ? "默认自动进入。创建后可在「应用与网页」中调整。" : normalTip;
                 if (outline && direct.SelectedIndex == 0 && !p.Layers.Any(l=>l.Trigger=="Mouse4") &&
                     p.NextKey!="Mouse4" && p.PreviousKey!="Mouse4")
                 {
@@ -138,7 +140,7 @@ namespace HHKB
             };
             checklist.SelectedIndex = 0;
             includeBase = SwitchPicker.Check(this,"末尾加入普通输入",25,378,241,p.IncludeBase);
-            indicator = SwitchPicker.Check(this,"显示当前循环层浮窗",290,378,245,p.ShowIndicator);
+            indicator = SwitchPicker.Check(this,"显示循环层和自动层浮窗",290,378,245,p.ShowIndicator);
             Ui.Label(this,"无映射操作后自动退出",22,419,190,30);
             timeout = Ui.Choice(this,new[] {"15 秒","30 秒","60 秒","不自动退出"},214,420,193,"自动退出时间");
             timeout.SelectedIndex = Array.IndexOf(seconds,p.CycleSeconds);

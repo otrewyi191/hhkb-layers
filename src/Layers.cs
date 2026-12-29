@@ -138,14 +138,26 @@ namespace HHKB
         [XmlAttribute] public bool Toggle;
         [XmlAttribute] public int CycleOrder;
         [XmlAttribute] public bool Workflowy;
+        [XmlAttribute] public MatchMode Mode;
+        [XmlElement("Match")] public List<WindowRule> Rules = new List<WindowRule>();
+        // 1.2 stored a single checkbox. Keep its original manual activation behavior.
         [XmlAttribute] public bool WorkflowyOnly;
+        public bool ShouldSerializeWorkflowyOnly() { return false; }
         [XmlElement("Map")] public List<Binding> Maps = new List<Binding>();
 
         internal Layer Copy()
         {
             var copy = (Layer)MemberwiseClone();
             copy.Maps = Maps.Select(b => new Binding(b.Key,b.To)).ToList();
+            copy.Rules = Rules.Select(r => new WindowRule(r.Kind,r.Value)).ToList();
             return copy;
+        }
+        internal int MatchScore(WindowContext context)
+        {
+            if (Mode == MatchMode.Global) return 0;
+            int best = 0;
+            foreach (var rule in Rules) best = Math.Max(best,rule.Score(context));
+            return best;
         }
     }
 
@@ -200,7 +212,9 @@ namespace HHKB
 
         internal static Layer WorkflowyLayer()
         {
-            return new Layer { Name = "Workflowy", Workflowy = true, WorkflowyOnly = true, Maps = {
+            return new Layer { Name = "Workflowy", Workflowy = true, Mode = MatchMode.Automatic, Rules = {
+                new WindowRule(MatchKind.Application,"Workflowy.exe"), new WindowRule(MatchKind.Website,"workflowy.com")
+            }, Maps = {
                 new Binding("W","Ctrl+Alt+Up"), new Binding("S","Ctrl+Alt+Down"),
                 new Binding("A","Shift+Tab"), new Binding("D","Tab"),
                 new Binding("R","Alt+Shift+Up"), new Binding("F","Alt+Shift+Down"),
@@ -245,6 +259,16 @@ namespace HHKB
             {
                 if (String.IsNullOrWhiteSpace(layer.Name) || layer.Name.Length > 16)
                     throw new InvalidDataException("层名称应为 1 至 16 个字符。");
+                if (layer.WorkflowyOnly && layer.Rules.Count == 0)
+                {
+                    layer.Mode = MatchMode.Manual;
+                    layer.Rules.Add(new WindowRule(MatchKind.Application,"Workflowy.exe"));
+                    layer.Rules.Add(new WindowRule(MatchKind.TitleSegment,"Workflowy"));
+                }
+                layer.WorkflowyOnly = false;
+                if (layer.Mode != MatchMode.Global && layer.Rules.Count == 0)
+                    throw new InvalidDataException("请为「" + layer.Name + "」添加至少一个匹配条件。");
+                foreach (var rule in layer.Rules) rule.Validate();
                 if (layer.CycleOrder < 0 || layer.CycleOrder > 12 ||
                     (layer.CycleOrder > 0 && !orders.Add(layer.CycleOrder)))
                     throw new InvalidDataException("请检查循环顺序，序号不能重复或超出范围。");
@@ -261,7 +285,7 @@ namespace HHKB
                 {
                     if (!Key.Keyboard.Contains(b.Key) || b.Key == "Esc" || !used.Add(b.Key))
                         throw new InvalidDataException(layer.Name + " 中有无效或重复的按键。");
-                    if (triggers.Contains(b.Key) && (layer.Trigger.Length > 0 || InCycle(layer)))
+                    if (triggers.Contains(b.Key) && (layer.Trigger.Length > 0 || InCycle(layer) || layer.Mode == MatchMode.Automatic))
                         throw new InvalidDataException("按键 " + Key.Titles[b.Key] + " 在「" + layer.Name + "」已有映射，不能同时用作触发键。");
                     string[] parts = (b.To ?? "").Split('+');
                     if ((b.To != "Win" && !Key.Keyboard.Contains(parts.Last())) ||

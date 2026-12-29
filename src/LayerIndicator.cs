@@ -30,7 +30,8 @@ namespace HHKB
         }
         internal void Display(Layout layout, int count)
         {
-            label.Text = layout.Position + " / " + count + "    " + layout.Name + "     ·    Esc 退出";
+            label.Text = (layout.Automatic ? "自动" : layout.Position + " / " + count) +
+                "    " + layout.Name + "     ·    Esc 退出";
             var area = Screen.FromPoint(Cursor.Position).WorkingArea;
             label.Width = TextRenderer.MeasureText(label.Text,label.Font).Width + Ui.S(6);
             ClientSize = new Size(label.Width + Ui.S(24),label.Height);

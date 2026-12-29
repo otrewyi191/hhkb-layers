@@ -27,15 +27,17 @@ namespace HHKB
         internal readonly string Name;
         internal readonly int Trigger;
         internal readonly bool Toggle;
+        internal readonly bool Automatic;
         internal readonly Stroke Tap;
         internal readonly Dictionary<int, Stroke> Map = new Dictionary<int, Stroke>();
-        internal Layout(Layer layer, int position = 0)
+        internal Layout(Layer layer, int position = 0, bool automatic = false)
         {
             Source = layer;
             Position = position;
             Name = layer.Name;
-            Trigger = position > 0 ? 0 : Key.Codes[layer.Trigger];
-            Toggle = position > 0 || layer.Toggle;
+            Automatic = automatic;
+            Trigger = automatic || position > 0 ? 0 : Key.Codes[layer.Trigger];
+            Toggle = automatic || position > 0 || layer.Toggle;
             if (!Toggle && Trigger < Key.Mouse1) Tap = new Stroke(layer.Trigger);
             foreach (var b in layer.Maps) Map.Add(Key.Codes[b.Key], new Stroke(b.To));
         }
@@ -53,19 +55,29 @@ namespace HHKB
         internal const int Timeout = 15000;
         readonly Dictionary<int, Stroke> consumed = new Dictionary<int, Stroke>();
         readonly Action<Stroke> send;
-        readonly Func<bool> workflowyFocused;
+        readonly Func<WindowContext> foreground;
+        readonly List<Layout> automatic = new List<Layout>();
+        WindowContext focus;
+        bool resolving;
+        // An automatic context temporarily covers the manually selected layer.
+        // Keep the match separate from Current so that Esc can dismiss it until focus changes.
+        Layout match, saved;
+        int savedActivator, savedElapsed;
         int lastUse;
         bool tap;
 
-        internal Engine(Profile profile, Action<Stroke> send, Func<bool> workflowyFocused = null)
+        internal Engine(Profile profile, Action<Stroke> send, Func<WindowContext> foreground = null)
         {
             profile.Validate();
             this.send = send;
-            // The local tryout window simulates Workflowy. Live input supplies a foreground test.
-            this.workflowyFocused = workflowyFocused ?? (() => true);
+            this.foreground = foreground;
             foreach (Layer l in profile.Layers)
+            {
+                if (l.Mode == MatchMode.Automatic && l.Maps.Count != 0)
+                    automatic.Add(new Layout(l,0,true));
                 if (l.Trigger != "" && l.Maps.Count != 0)
                     direct.Add(Key.Codes[l.Trigger], new Layout(l));
+            }
             Triggers.UnionWith(direct.Keys);
             includeBase = profile.IncludeBase;
             cycleTimeout = profile.CycleSeconds * 1000;
@@ -78,7 +90,7 @@ namespace HHKB
                     if (profile.PreviousKey != "") Triggers.Add(back = Key.Codes[profile.PreviousKey]);
                 }
             }
-            if (Triggers.Count == 0) throw new InvalidOperationException("请先给有映射的层指定直达键，或将它加入已配置按键的循环。");
+            if (Triggers.Count == 0 && automatic.Count == 0) throw new InvalidOperationException("请给有映射的层设置自动匹配、直达键或循环。");
         }
 
         internal void Cancel()
@@ -92,6 +104,9 @@ namespace HHKB
 
         internal void Reset()
         {
+            match = saved = null;
+            focus = null;
+            resolving = false;
             Current = null;
             activator = 0;
             tap = false;
@@ -100,17 +115,73 @@ namespace HHKB
 
         internal void Expire(int now)
         {
-            if (Current == null) return;
+            RefreshContext(now);
+            if (resolving || Current == null || Current.Automatic) return;
             int timeout = Current.Position == 0 ? Timeout : cycleTimeout;
             if (timeout > 0 && unchecked((uint)(now - lastUse)) >= timeout) Cancel();
         }
 
         internal bool Interested(int code)
         {
-            return Current != null || Triggers.Contains(code) || consumed.ContainsKey(code);
+            return automatic.Count != 0 || Current != null || Triggers.Contains(code) || consumed.ContainsKey(code);
         }
 
-        bool Allowed(Layout l) { return !l.Source.WorkflowyOnly || workflowyFocused(); }
+        bool Allowed(Layout l)
+        {
+            return foreground == null || l.Source.Mode == MatchMode.Global || l.Source.MatchScore(focus) > 0;
+        }
+
+        internal void RefreshContext(int now)
+        {
+            if (foreground == null) return; // offline tryout
+            var snapshot = foreground();
+            resolving = snapshot == WindowContext.Resolving;
+            if (resolving) return;
+            if (snapshot == focus) return;
+            focus = snapshot;
+            Layout next = null;
+            int best = 0;
+            foreach (var candidate in automatic)
+            {
+                int score = candidate.Source.MatchScore(focus);
+                if (score <= best) continue;
+                best = score;
+                next = candidate;
+            }
+            if (match == next)
+            {
+                if (Current != null && !Allowed(Current)) Cancel();
+                return;
+            }
+            if (match == null)
+            {
+                saved = Current;
+                savedActivator = activator;
+                savedElapsed = unchecked(now - lastUse);
+            }
+            Cancel();
+            match = next;
+            if (next != null)
+            {
+                Current = next;
+                lastUse = now;
+                return;
+            }
+            if (saved != null && Allowed(saved) && (saved.Toggle || consumed.ContainsKey(savedActivator)))
+            {
+                Current = saved;
+                activator = savedActivator;
+                lastUse = unchecked(now - savedElapsed);
+            }
+            saved = null;
+        }
+
+        internal void Preview(Layer layer)
+        {
+            if (foreground != null) throw new InvalidOperationException();
+            Reset();
+            Current = new Layout(layer,0,true);
+        }
 
         Layout Step(int direction)
         {
@@ -140,11 +211,11 @@ namespace HHKB
 
         internal bool Down(int code, bool modified, bool alreadyDown, int now)
         {
-            if (Current != null && !Allowed(Current)) Cancel();
+            RefreshContext(now);
             Stroke stroke;
             if (consumed.TryGetValue(code, out stroke))
             {
-                if (stroke != null && stroke.Repeat && Current != null && !modified)
+                if (!resolving && stroke != null && stroke.Repeat && Current != null && !modified)
                 {
                     lastUse = now;
                     send(stroke);
@@ -161,6 +232,7 @@ namespace HHKB
                     return true;
                 }
             }
+            if (resolving) return false;
             // Preserve native Ctrl/Shift/Alt/Win shortcuts and keys held before entry.
             if (modified || alreadyDown || Key.IsModifier(code)) return false;
             Layout next;
@@ -191,10 +263,11 @@ namespace HHKB
 
         internal bool Up(int code)
         {
+            if (saved != null && !saved.Toggle && savedActivator == code) saved = null;
             if (!consumed.Remove(code)) return false;
             if (Current != null && Current.Trigger == code && !Current.Toggle)
             {
-                Stroke original = tap && Allowed(Current) ? Current.Tap : null;
+                Stroke original = !resolving && tap && Allowed(Current) ? Current.Tap : null;
                 Cancel();
                 if (original != null) send(original);
             }
@@ -203,6 +276,7 @@ namespace HHKB
 
         internal void PadLost()
         {
+            if (saved != null && savedActivator >= Key.PadBase) saved = null;
             if (activator >= Key.PadBase) Cancel();
             foreach (int code in Triggers)
                 if (code >= Key.PadBase) consumed.Remove(code);

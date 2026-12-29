@@ -12,10 +12,10 @@ namespace HHKB
         readonly Timer idle;
         readonly UiButton outline;
         readonly Layer outlineLayer;
-        static bool IsDirectOutline(Layer l) { return l.Workflowy && l.Trigger != "" && l.Maps.Count != 0; }
+        static bool IsPreviewable(Layer l) { return l.Maps.Count != 0; }
 
-        internal TryoutDialog(Profile profile) : base("试按键盘",490,(profile.CycleEnabled ? 354 : 280) +
-            (profile.Layers.Any(IsDirectOutline) ? 54 : 0))
+        internal TryoutDialog(Profile profile, Layer selected = null) : base("试按键盘",490,(profile.CycleEnabled ? 354 : 280) +
+            (profile.Layers.Any(IsPreviewable) ? 54 : 0))
         {
             engine = new Engine(profile, ShowResult);
             Ui.Label(this,"试按键盘",22,13,265,40,21,true);
@@ -35,11 +35,11 @@ namespace HHKB
             }
             else Ui.Label(this,"单按 Fn 若没有变化，通常是键盘未发送独立键码。",22,201,448,26,13,false,Ui.Muted);
             Ui.Label(this,"Esc 退出当前层，再按一次关闭试按窗口。",22,profile.CycleEnabled ? 294 : 231,448,26,13,false,Ui.Muted);
-            outlineLayer = profile.Layers.FirstOrDefault(IsDirectOutline);
+            outlineLayer = selected != null && IsPreviewable(selected) ? selected : profile.Layers.FirstOrDefault(IsPreviewable);
             if (outlineLayer != null)
             {
-                detail.Text = "点击下方的 Workflowy 模拟按钮，再按 W、S 或 E";
-                outline = Ui.Button(this,"模拟进入 Workflowy 层",23,profile.CycleEnabled ? 346 : 266,443,38,SimulateOutline,true);
+                detail.Text = "点击下方的模拟按钮，再按层内按键";
+                outline = Ui.Button(this,"模拟进入 " + outlineLayer.Name + " 层",23,profile.CycleEnabled ? 346 : 266,443,38,SimulateOutline,true);
                 outline.TabStop = false;
             }
             idle = new Timer { Interval = 200 };
@@ -53,10 +53,8 @@ namespace HHKB
             engine.Reset();
             if (!exit)
             {
-                int key = Key.Codes[outlineLayer.Trigger];
-                engine.Down(key,false,false,Environment.TickCount);
-                if (outlineLayer.Toggle) engine.Up(key);
-                display.Text = "Workflowy";
+                engine.Preview(outlineLayer);
+                display.Text = outlineLayer.Name;
                 detail.Text = "按层内按键预览动作。模拟时不检查前台窗口。";
             }
             UpdateLayer();
@@ -87,7 +85,7 @@ namespace HHKB
         {
             previewOutline = engine.Current != null && engine.Current.Source.Workflowy;
             if (outline != null) outline.Text = engine.Current != null && engine.Current.Source == outlineLayer ?
-                "退出 Workflowy 模拟" : "模拟进入 Workflowy 层";
+                "退出 " + outlineLayer.Name + " 模拟" : "模拟进入 " + outlineLayer.Name + " 层";
             string name = engine.Current == null ? "普通按键" : engine.Current.Name;
             if (layer.Text == name) return;
             layer.Text = name;

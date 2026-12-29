@@ -14,13 +14,20 @@ jobs:
     name: Build, test and package
     runs-on: windows-2025
     timeout-minutes: 10
+    outputs:
+      version: ${{ steps.compile.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compile optimized binaries, run checks and verify ZIP
+        id: compile
         shell: powershell
-        run: .\build.ps1 -Release
+        run: |
+          .\build.ps1 -Release
+          $binary = (Resolve-Path -LiteralPath 'obj\release\HHKBLayers.exe').Path
+          $version = [System.Reflection.AssemblyName]::GetAssemblyName($binary).Version.ToString(3)
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
       - name: Upload portable Windows build
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -52,6 +59,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           sha256sum --check HHKB-Layers-Windows.zip.sha256
@@ -67,5 +75,5 @@ jobs:
           fi
           gh release create "$tag" HHKB-Layers-Windows.zip HHKB-Layers-Windows.zip.sha256 \
             --target "$GITHUB_SHA" --latest="$latest" \
-            --title "HHKB Layers · Windows #$GITHUB_RUN_NUMBER ($short)" \
-            --notes "下载 HHKB-Layers-Windows.zip 并完整解压，运行 HHKBLayers.exe。更新前请备份自定义 layers.xml。由提交 $GITHUB_SHA 自动构建并通过离线测试。"
+            --title "HHKB Layers $APP_VERSION · Windows #$GITHUB_RUN_NUMBER ($short)" \
+            --notes "下载 HHKB-Layers-Windows.zip 并完整解压，运行 HHKBLayers.exe。更新前请备份自定义 layers.xml。[功能与设置说明](https://github.com/$GH_REPO/blob/$GITHUB_SHA/README.md)。由提交 $GITHUB_SHA 自动构建并通过离线测试。"

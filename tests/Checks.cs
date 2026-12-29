@@ -205,15 +205,19 @@ namespace HHKB
             p.Save("obj/Workflowy.xml");
             p = Profile.Read("obj/Workflowy.xml");
             wf = p.Layers[0];
-            Check(wf.Workflowy && wf.WorkflowyOnly && !wf.Toggle && !p.InCycle(wf) &&
+            Check(wf.Workflowy && wf.Mode==MatchMode.Automatic && !wf.Toggle && !p.InCycle(wf) &&
                 p.Playable.Count()==3 && p.NextKey=="Mouse5","Workflowy XML and existing cycle");
-            Check(Native.MatchesWorkflowy("WorkFlowy.exe","Project A"),"desktop process");
-            Check(Native.MatchesWorkflowy("chrome.exe","Project A - WorkFlowy - Google Chrome"),"web title");
-            Check(!Native.MatchesWorkflowy("msedge.exe","Notes on Workflowy - Microsoft Edge"),"unrelated title");
-            Check(!Native.MatchesWorkflowy("",""),"no foreground");
+            var app = new WindowContext("WorkFlowy.exe","Project A");
+            var old = new Layer { Name="Legacy",WorkflowyOnly=true };
+            new Profile { Layers = { old } }.Validate();
+            Check(wf.MatchScore(app)>0,"desktop process");
+            Check(old.Mode==MatchMode.Manual && old.MatchScore(new WindowContext("chrome.exe","Project A - WorkFlowy - Google Chrome"))>0,"legacy web title");
+            Check(old.MatchScore(new WindowContext("msedge.exe","Notes on Workflowy - Microsoft Edge"))==0,"unrelated title");
+            Check(old.MatchScore(WindowContext.Empty)==0,"no foreground");
             var sent = new List<Stroke>();
             bool focused = false;
-            var engine = new Engine(p,sent.Add,()=>focused);
+            wf.Mode=MatchMode.Manual;
+            var engine = new Engine(p,sent.Add,()=>focused ? app : WindowContext.Empty);
             Check(!engine.Down(Key.Mouse1,false,false,1) && !engine.Up(Key.Mouse1),"preserve Back outside Workflowy");
             focused = true;
             Check(engine.Down(Key.Mouse1,false,false,2) && engine.Current.Source == wf,"activate while held");
@@ -249,12 +253,13 @@ namespace HHKB
             var changed=p.Copy();
             changed.Layers[0].CycleOrder=4;
             focused=false;
-            engine=new Engine(changed,sent.Add,()=>focused);
+            engine=new Engine(changed,sent.Add,()=>focused ? app : WindowContext.Empty);
             for(int i=0;i<4;i++) Press(engine,Key.Mouse2);
             Check(engine.Current==null,"skip restricted layer in cycle");
-            changed.Layers[0].WorkflowyOnly=false;
-            engine=new Engine(changed,sent.Add,()=>false);
+            changed.Layers[0].Mode=MatchMode.Global;
+            engine=new Engine(changed,sent.Add,()=>WindowContext.Empty);
             Check(engine.Down(Key.Mouse1,false,false,1) && engine.Up(Key.Mouse1),"manual override");
+            wf.Mode=MatchMode.Automatic;
             using(var main = new MainForm(p,"obj/preview.xml",true)) Preview(main,"workflowy");
             using(var edit = new MappingDialog(p,wf,"R")) Preview(edit,"workflowy-edit");
             using(var dialog = new TryoutDialog(p))
@@ -271,6 +276,139 @@ namespace HHKB
                 WindowKey(dialog,'D'); WindowKey(dialog,'D',true);
                 Check(dialog.PreviewText=="D","typing in note");
             }
+        }
+        static void ContextChecks()
+        {
+            var normal = new WindowContext("Explorer.exe","Home");
+            var code = new WindowContext("Code.exe","Editor");
+            var page = new WindowContext("chrome.exe","Work",WindowRule.ParsePage("https://app.workflowy.com/list/1?ignored=1#abc"));
+            var otherTab = new WindowContext("chrome.exe","Work",WindowRule.ParsePage("https://notworkflowy.com/list/1"));
+            var domain = new WindowRule(MatchKind.Website,"Workflowy.com");
+            var path = new WindowRule(MatchKind.Website,"https://app.workflowy.com/list/?secret=test");
+            Check(path.Value=="app.workflowy.com/list" && path.Score(page)>domain.Score(page) && domain.Score(page)>0,
+                "subdomain, path, query and fragment");
+            Check(domain.Score(otherTab)==0 && domain.Score(new WindowContext("chrome.exe","",WindowRule.ParsePage("workflowy.com.example.org")))==0,"host boundaries");
+            Check(path.Score(new WindowContext("chrome.exe","",WindowRule.ParsePage("app.workflowy.com/list2")))==0,"path boundary");
+            var local = new WindowRule(MatchKind.Website,"http://localhost:8080/doc");
+            Check(local.Score(new WindowContext("msedge.exe","",WindowRule.ParsePage("localhost:8080/doc/42")))>0 &&
+                local.Score(new WindowContext("msedge.exe","",WindowRule.ParsePage("localhost:9090/doc/42")))==0,"local web port");
+            Check(domain.Score(new WindowContext("chrome.exe","Workflowy.com"))==0,"titles never count as URLs");
+            Check(new WindowRule(MatchKind.Application,@"C:\Tools\CODE.EXE").Score(code)>0,"executable filename normalization");
+            Check(new WindowRule(MatchKind.Title,"work").Score(page)>0,"case-insensitive title search");
+            Invalid(()=>new WindowRule(MatchKind.Website,"https://foo:bar@example.org"),"no credentials");
+            Invalid(()=>new WindowRule(MatchKind.Website,"file:///C:/test.txt"),"reject local file URL");
+            Invalid(()=>new WindowRule(MatchKind.Website,"*.example.org"),"reject wildcard");
+            var profile=Profile.Read("obj/Workflowy.xml");
+            var editor = Profile.BrowserLayer();
+            editor.Name="Editor";
+            editor.Mode=MatchMode.Automatic;
+            editor.Rules.Add(new WindowRule(MatchKind.Application,"Code"));
+            editor.Rules.Add(new WindowRule(MatchKind.Title,"Text Editor"));
+            profile.Layers.Add(editor);
+            var focus = normal;
+            var sent = new List<Stroke>();
+            var engine = new Engine(profile,sent.Add,()=>focus);
+            Press(engine,Key.Mouse2);
+            var original=engine.Current;
+            focus=code;
+            engine.Expire(4005);
+            Check(engine.Current.Automatic && engine.Current.Source==editor,"enter without a key");
+            engine.Expire(89000);
+            Check(engine.Current.Source==editor,"automatic view stays active");
+            focus=page;
+            engine.Expire(90000);
+            Check(engine.Current.Source.Workflowy,"direct change A to B");
+            Press(engine,'A');
+            Check(sent.Last().Chord=="Shift+Tab","automatic map sent");
+            focus=otherTab;
+            engine.Expire(95000);
+            Check(engine.Current==original,"same browser, another page restores original");
+            engine.Expire(105999);
+            Check(engine.Current==original,"saved timeout paused");
+            engine.Expire(106000);
+            Check(engine.Current==null,"saved timeout resumes");
+            focus=page;
+            engine.Expire(110000);
+            focus=WindowContext.Resolving;
+            int beforeLookup=sent.Count;
+            engine.Expire(110001);
+            Check(!engine.Down('C',false,false,110002) && sent.Count==beforeLookup,"no stale mapping while resolving a tab");
+            focus=page;
+            engine.Expire(110005);
+            Press(engine,27);
+            focus=WindowContext.Resolving; engine.Expire(111000);
+            focus=new WindowContext("chrome.exe","Updated title",page.Page);
+            engine.Expire(120000);
+            Check(engine.Current==null && !engine.Down('A',false,false,120001),"Esc persists while same rule matches");
+            focus=normal; engine.Expire(121000);
+            focus=page; engine.Expire(122000);
+            Check(engine.Current!=null && engine.Current.Source.Workflowy,"automatic entry after returning");
+            Press(engine,'V'); engine.Expire(123000);
+            Check(engine.Current==null && !engine.Down('W',false,false,123001),"auto note stays dismissed");
+            focus=normal; engine.Expire(124000);
+            Check(engine.Current==null,"base restored");
+            focus=new WindowContext("other.exe","Plain Text Editor");
+            engine.Expire(125000);
+            Check(engine.Current.Source==editor,"any condition matches");
+            focus=normal; engine.Expire(126000);
+            var only=new Profile { Layers={ editor.Copy() } };
+            engine=new Engine(only,sent.Add,()=>focus);
+            focus=code;
+            Check(engine.Interested('A') && engine.Down('A',false,false,0) && engine.Up('A'),"auto only, first key");
+            only.Layers[0].Rules.Clear();
+            Invalid(only.Validate,"auto without rule");
+            var priority=Profile.Read("obj/Workflowy.xml");
+            var browser=Profile.BrowserLayer();
+            browser.Mode=MatchMode.Automatic;
+            browser.Rules.Add(new WindowRule(MatchKind.Application,"chrome.exe"));
+            priority.Layers.Insert(0,browser);
+            focus=otherTab;
+            engine=new Engine(priority,sent.Add,()=>focus); engine.Expire(0);
+            Check(engine.Current.Source==browser,"browser rule");
+            focus=page; engine.Expire(1);
+            Check(engine.Current.Source.Workflowy,"site wins over browser even if listed later");
+            focus=otherTab; engine.Expire(2);
+            Check(engine.Current.Source==browser,"browser returns");
+            var manual=Profile.Defaults();
+            manual.Layers.Add(editor.Copy());
+            focus=normal;
+            engine=new Engine(manual,sent.Add,()=>focus);
+            engine.Down(9,false,false,0);
+            focus=code; engine.Expire(1);
+            engine.Up(9);
+            focus=normal; engine.Expire(2);
+            Check(engine.Current==null,"released hold not resurrected");
+            engine.Down(9,false,false,3);
+            focus=code; engine.Expire(4); focus=normal; engine.Expire(5);
+            Check(engine.Current!=null && !engine.Current.Toggle,"held direct restored");
+            int before=sent.Count; engine.Up(9);
+            Check(sent.Count==before,"no synthetic tap after switching windows");
+            manual.Layers[0].Toggle=true;
+            engine=new Engine(manual,sent.Add,()=>focus);
+            Press(engine,9);
+            engine.Down('H',false,false,6); before=sent.Count;
+            focus=code; engine.Expire(7); engine.Down('H',false,true,8);
+            Check(sent.Count==before && engine.Up('H'),"no repeat leaking between layers");
+            Press(engine,27); focus=normal; engine.Expire(10);
+            Check(engine.Current!=null && engine.Current.Toggle,"Esc in automatic layer keeps underlying toggle");
+            focus=code; engine.Expire(11); engine.Reset(); focus=normal; engine.Expire(12);
+            Check(engine.Current==null,"pause forgets saved layer");
+            using(var dialog=new MatchDialog(profile,profile.Layers[0])) Preview(dialog,"focus-rules");
+            using(var dialog=new MatchDialog(profile,profile.Layers[1]))
+            {
+                dialog.StartPosition=FormStartPosition.Manual; dialog.Location=new Point(-30000,-30000);
+                dialog.Opacity=0; dialog.Show();
+                dialog.Controls.OfType<TextBox>().Single().Text="notepad";
+                dialog.Controls.OfType<UiButton>().Single(b=>b.Text=="添加").PerformClick();
+                dialog.AcceptButton.PerformClick();
+                Check(profile.Layers[1].Mode==MatchMode.Automatic && profile.Layers[1].Rules.Single().Value=="notepad.exe","apply from settings");
+            }
+            string old = "<HHKBLayers><Layer Name='Legacy' Trigger='Mouse4' Workflowy='true' WorkflowyOnly='true'><Map Key='C' To='Ctrl+Enter'/></Layer></HHKBLayers>";
+            File.WriteAllText("obj/legacy-12.xml",old);
+            var legacy=Profile.Read("obj/legacy-12.xml");
+            legacy.Save("obj/converted.xml");
+            Check(Profile.Read("obj/converted.xml").Layers.Single().Mode==MatchMode.Manual &&
+                !File.ReadAllText("obj/converted.xml").Contains("WorkflowyOnly"),"preserve legacy manual activation");
         }
         static void Run()
         {
@@ -393,6 +531,7 @@ namespace HHKB
             Check(e.Current == null && e.Up(tab) && sent.Count == 400, "lost trigger release timeout");
             CycleChecks();
             WorkflowyChecks();
+            ContextChecks();
         }
         [STAThread] static int Main(string[] args)
         {
